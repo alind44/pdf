@@ -1,0 +1,6 @@
+{
+  "name": "متن‌نگار پی‌دی‌اف",
+  "description": "اپلیکیشن وب راست‌به‌چپ برای استخراج، تفکیک صفحه‌به‌صفحه، جست‌وجوی لحظه‌ای و کپی متن فایل‌های PDF درون مرورگر بدون ارسال فایل به سرور.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
