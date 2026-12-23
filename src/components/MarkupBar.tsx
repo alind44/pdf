@@ -67,16 +67,16 @@ export function MarkupBar({
               inputMode="decimal"
               value={rawInput}
               onChange={(e) => handleInputChange(e.target.value)}
-              placeholder="۰"
+              placeholder="0"
               aria-label="درصد افزایش قیمت"
               dir="ltr"
-              className="w-full ps-7 pe-3 py-1.5 text-sm font-semibold text-center bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 tabular-nums min-h-[38px]"
+              className="w-full pl-3 pr-8 py-1.5 text-sm font-bold text-center bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 tabular-nums min-h-[38px]"
             />
             <span
               aria-hidden="true"
-              className="absolute start-2.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-500 pointer-events-none"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500 pointer-events-none"
             >
-              ٪
+              %
             </span>
           </div>
 
@@ -108,22 +108,26 @@ export function MarkupBar({
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap min-h-[34px] cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>بازنشانی</span>
+                <span>صفر کردن</span>
               </button>
             )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {hasMarkup && (
-            <span className="text-xs sm:text-sm text-slate-600 tabular-nums whitespace-nowrap">
-              نمونه: {formatPriceFa(100000)}{' '}
-              <span aria-hidden="true" className="text-slate-400">←</span>{' '}
-              <strong className="text-emerald-700 font-bold">
-                {formatPriceFa(sampleSale)}
-              </strong>
-            </span>
-          )}
+          <span className="text-xs sm:text-sm text-slate-600 tabular-nums whitespace-nowrap">
+            {hasMarkup ? (
+              <>
+                مثال: {formatPriceFa(100000)}{' '}
+                <span aria-hidden="true" className="text-slate-400">←</span>{' '}
+                <strong className="text-emerald-700 font-bold">
+                  {formatPriceFa(sampleSale)}
+                </strong>
+              </>
+            ) : (
+              'درصد را وارد کنید تا قیمت فروش محاسبه شود'
+            )}
+          </span>
 
           <select
             value={roundingStep}

@@ -16,14 +16,19 @@ import {
 interface CrossFileResultsProps {
   query: string;
   results: CrossFileResult[];
+  totalRowsCount: number;
   totalPricedCount: number;
+  onlyPriced: boolean;
+  onOnlyPricedChange: (value: boolean) => void;
+  frequentKeywords: string[];
+  onQuickKeywordClick: (word: string) => void;
   searchedDocs: ExtractedDocument[];
   markupPercent: number;
   roundingStep: RoundingStep;
   onOpenResultPage: (docId: string, pageNumber: number) => void;
 }
 
-function renderHighlightedLine(
+function renderHighlightedText(
   text: string,
   ranges: Array<{ start: number; end: number }>
 ): ReactNode {
@@ -53,7 +58,12 @@ function renderHighlightedLine(
 export function CrossFileResults({
   query,
   results,
+  totalRowsCount,
   totalPricedCount,
+  onlyPriced,
+  onOnlyPricedChange,
+  frequentKeywords,
+  onQuickKeywordClick,
   searchedDocs,
   markupPercent,
   roundingStep,
@@ -65,16 +75,23 @@ export function CrossFileResults({
   const hasQuery = query.trim().length > 0;
   const hasMarkup = markupPercent !== 0;
 
+  const saleHeaderLabel = hasMarkup
+    ? `قیمت فروش (${markupPercent > 0 ? '+' : ''}${toPersianDigits(markupPercent)}٪)`
+    : 'قیمت فروش';
+
   const handleCopyLine = async (res: CrossFileResult) => {
-    const baseText = res.cells.length > 1 ? res.cells.join(' | ') : res.lineText;
-    const saleText =
-      hasMarkup && res.priceAmount !== null
-        ? ` | قیمت فروش (${markupPercent > 0 ? '+' : ''}${toPersianDigits(markupPercent)}٪): ${formatPriceFa(
-            calculateSalePrice(res.priceAmount, markupPercent, roundingStep),
-            res.priceUnit
-          )}`
-        : '';
-    const ok = await copyTextToClipboard(`${baseText}${saleText}`);
+    const saleAmount =
+      res.priceAmount !== null
+        ? calculateSalePrice(res.priceAmount, markupPercent, roundingStep)
+        : null;
+
+    const parts = [res.productName];
+    if (res.detectedPrice) parts.push(`قیمت خرید: ${res.detectedPrice}`);
+    if (saleAmount !== null) {
+      parts.push(`قیمت فروش: ${formatPriceFa(saleAmount, res.priceUnit)}`);
+    }
+
+    const ok = await copyTextToClipboard(parts.join(' | '));
     if (ok) {
       setCopiedId(res.id);
       window.setTimeout(() => {
@@ -83,83 +100,66 @@ export function CrossFileResults({
     }
   };
 
-  if (!hasQuery && results.length === 0) {
-    return (
-      <div className="bg-white rounded-xl border border-slate-200/90 px-6 sm:px-10 py-14 text-center">
-        <div className="w-12 h-12 mx-auto rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center">
-          <Search className="w-6 h-6" aria-hidden="true" />
-        </div>
-        <h2 className="mt-5 text-lg font-semibold text-slate-900">
-          نام محصول، مدل یا کد کالا را جست‌وجو کنید
-        </h2>
-        <p className="mt-2 text-sm text-slate-600 leading-relaxed max-w-md mx-auto">
-          در حال جست‌وجو در{' '}
-          <span className="font-semibold text-slate-900 tabular-nums">
-            {toPersianDigits(searchedDocs.length)} فایل PDF
-          </span>{' '}
-          و{' '}
-          <span className="font-semibold text-slate-900 tabular-nums">
-            {formatNumberFa(totalPages)} صفحه
-          </span>
-          . قیمت مشخصی به‌صورت خودکار شناسایی نشد؛ می‌توانید با جست‌وجوی کلمه کلیدی یا رفتن به «صفحات PDF» کل متن را ببینید.
-        </p>
-      </div>
-    );
-  }
-
-  if (hasQuery && results.length === 0) {
-    return (
-      <div className="bg-white rounded-xl border border-slate-200/90 px-6 py-14 text-center">
-        <h2 className="text-base font-semibold text-slate-900">
-          نتیجه‌ای برای «{query.trim()}» پیدا نشد
-        </h2>
-        <p className="mt-2 text-sm text-slate-500">
-          املای کلمه را بررسی کنید یا با بخش کوتاه‌تری از نام محصول دوباره جست‌وجو کنید.
-        </p>
-      </div>
-    );
-  }
-
-  const gridColsClass = hasMarkup
-    ? 'md:grid-cols-[1fr_140px_156px_170px_96px]'
-    : 'md:grid-cols-[1fr_160px_190px_104px]';
-
   return (
     <div className="bg-white rounded-xl border border-slate-200/90 overflow-hidden">
-      <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+      {/* Table Top Bar: Count + Only-Priced Toggle + Quick Export */}
+      <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="text-sm font-semibold text-slate-900 tabular-nums">
             {hasQuery
-              ? `${formatNumberFa(results.length)} ردیف پیدا شد`
-              : `${formatNumberFa(totalPricedCount)} ردیف دارای قیمت شناسایی شد`}
+              ? `${formatNumberFa(results.length)} کالا پیدا شد`
+              : `${formatNumberFa(totalRowsCount)} ردیف`}
           </span>
-          {!hasQuery && totalPricedCount > results.length && (
-            <>
-              <span aria-hidden="true" className="text-slate-300">·</span>
-              <span className="text-xs text-slate-500 tabular-nums">
-                نمایش {formatNumberFa(results.length)} ردیف اول (برای محدود کردن، جست‌وجو کنید)
-              </span>
-            </>
-          )}
+
+          <div
+            role="group"
+            aria-label="فیلتر ردیف‌ها"
+            className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg"
+          >
+            <button
+              type="button"
+              onClick={() => onOnlyPricedChange(true)}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
+                onlyPriced
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              فقط قیمت‌دار ({formatNumberFa(totalPricedCount)})
+            </button>
+            <button
+              type="button"
+              onClick={() => onOnlyPricedChange(false)}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                !onlyPriced
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              همه ردیف‌ها
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            disabled={results.length === 0}
             onClick={() =>
               downloadSearchResultsTxt(results, query, { markupPercent, roundingStep })
             }
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-lg transition-colors whitespace-nowrap min-h-[34px] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap min-h-[34px] cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>TXT</span>
           </button>
           <button
             type="button"
+            disabled={results.length === 0}
             onClick={() =>
               downloadSearchResultsCsv(results, query, { markupPercent, roundingStep })
             }
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap min-h-[34px] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap min-h-[34px] cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>اکسل (CSV)</span>
@@ -167,126 +167,258 @@ export function CrossFileResults({
         </div>
       </div>
 
-      {/* Column headers on desktop */}
-      <div
-        className={`hidden md:grid ${gridColsClass} gap-4 px-5 py-2.5 bg-slate-50/70 border-b border-slate-100 text-xs font-medium text-slate-500`}
-      >
-        <div>ردیف محصول / متن</div>
-        <div>قیمت پایه</div>
-        {hasMarkup && (
-          <div className="text-emerald-800">
-            قیمت فروش ({markupPercent > 0 ? '+' : ''}
-            {toPersianDigits(markupPercent)}٪)
+      {/* Real word-by-word quick filters extracted from uploaded PDFs */}
+      {frequentKeywords.length > 0 && (
+        <div className="px-4 sm:px-5 py-2.5 bg-slate-50/60 border-b border-slate-100 flex items-center gap-2 overflow-x-auto subtle-scroll">
+          <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+            فیلتر سریع:
+          </span>
+          {frequentKeywords.map((word) => {
+            const isActive = query.trim().split(/\s+/).includes(word);
+            return (
+              <button
+                key={word}
+                type="button"
+                onClick={() => onQuickKeywordClick(word)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'bg-amber-100 border-amber-300 text-amber-950'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-blue-400 hover:text-blue-700'
+                }`}
+              >
+                {word}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Empty States */}
+      {results.length === 0 ? (
+        <div className="px-6 sm:px-10 py-14 text-center">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center">
+            <Search className="w-6 h-6" aria-hidden="true" />
           </div>
-        )}
-        <div>فایل و صفحه</div>
-        <div className="text-end">اقدام</div>
-      </div>
-
-      <div className="divide-y divide-slate-100">
-        {results.map((res) => {
-          const isCopied = copiedId === res.id;
-          const saleAmount =
-            hasMarkup && res.priceAmount !== null
-              ? calculateSalePrice(res.priceAmount, markupPercent, roundingStep)
-              : null;
-
-          return (
-            <div
-              key={res.id}
-              className={`px-5 py-4 hover:bg-slate-50/70 transition-colors grid grid-cols-1 ${gridColsClass} gap-3 md:gap-4 items-start md:items-center`}
+          <h2 className="mt-4 text-base font-semibold text-slate-900">
+            {hasQuery
+              ? `موردی برای «${query.trim()}» پیدا نشد`
+              : onlyPriced
+              ? 'در این فایل‌ها ردیف قیمت‌داری به‌صورت خودکار شناسایی نشد'
+              : 'هنوز ردیفی برای نمایش وجود ندارد'}
+          </h2>
+          <p className="mt-2 text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
+            {hasQuery
+              ? 'کلمه‌های کوتاه‌تر را امتحان کنید یا اگر فیلتر «فقط قیمت‌دار» روشن است، روی «همه ردیف‌ها» بزنید.'
+              : `می‌توانید از ${toPersianDigits(searchedDocs.length)} فایل (${formatNumberFa(totalPages)} صفحه) گزینه «همه ردیف‌ها» را بزنید تا تمام خطوط در جدول نمایش داده شوند.`}
+          </p>
+          {onlyPriced && (
+            <button
+              type="button"
+              onClick={() => onOnlyPricedChange(false)}
+              className="mt-4 px-4 py-2 text-sm font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
             >
-              {/* Product line text with exact spacing + highlight */}
-              <div className="min-w-0">
-                <p
-                  className="text-[14px] sm:text-[15px] text-slate-900 leading-[1.85] pdf-prose"
-                  dir="auto"
-                >
-                  {renderHighlightedLine(res.lineText, res.matchRanges)}
-                </p>
-              </div>
+              نمایش همه ردیف‌ها
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Desktop Structured HTML Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full border-collapse text-start">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                  <th className="w-12 px-3 py-3 text-center border-l border-slate-200/80">
+                    ردیف
+                  </th>
+                  <th className="px-4 py-3 text-start border-l border-slate-200/80">
+                    نام کالا
+                  </th>
+                  <th className="w-40 px-4 py-3 text-start border-l border-slate-200/80 whitespace-nowrap">
+                    قیمت خرید
+                  </th>
+                  <th className="w-44 px-4 py-3 text-start border-l border-slate-200/80 whitespace-nowrap text-emerald-800 bg-emerald-50/50">
+                    {saleHeaderLabel}
+                  </th>
+                  <th className="w-40 px-3 py-3 text-start border-l border-slate-200/80 whitespace-nowrap">
+                    فایل و صفحه
+                  </th>
+                  <th className="w-24 px-3 py-3 text-center whitespace-nowrap">
+                    اقدام
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 text-sm">
+                {results.map((res, idx) => {
+                  const isCopied = copiedId === res.id;
+                  const saleAmount =
+                    res.priceAmount !== null
+                      ? calculateSalePrice(res.priceAmount, markupPercent, roundingStep)
+                      : null;
 
-              {/* Base price */}
-              <div className="flex items-center justify-between md:block">
-                <span className="text-xs text-slate-400 md:hidden">قیمت پایه:</span>
-                {res.detectedPrice ? (
-                  <span
-                    className={`text-sm tabular-nums whitespace-nowrap ${
-                      hasMarkup ? 'text-slate-600 font-medium' : 'text-slate-900 font-bold'
-                    }`}
-                  >
-                    {res.detectedPrice}
-                  </span>
-                ) : (
-                  <span className="text-xs text-slate-400">—</span>
-                )}
-              </div>
+                  return (
+                    <tr
+                      key={res.id}
+                      className="hover:bg-slate-50/80 transition-colors align-middle"
+                    >
+                      <td className="px-3 py-3 text-center text-xs text-slate-400 tabular-nums border-l border-slate-100">
+                        {toPersianDigits(idx + 1)}
+                      </td>
 
-              {/* Sale price with markup */}
-              {hasMarkup && (
-                <div className="flex items-center justify-between md:block">
-                  <span className="text-xs text-emerald-700 md:hidden">
-                    قیمت فروش ({markupPercent > 0 ? '+' : ''}
-                    {toPersianDigits(markupPercent)}٪):
-                  </span>
-                  {saleAmount !== null ? (
-                    <span className="text-sm font-bold text-emerald-700 tabular-nums whitespace-nowrap">
-                      {formatPriceFa(saleAmount, res.priceUnit)}
+                      <td className="px-4 py-3 border-l border-slate-100 min-w-[220px]">
+                        <p
+                          className="text-slate-900 font-medium leading-[1.75] whitespace-pre-wrap break-words"
+                          dir="auto"
+                        >
+                          {renderHighlightedText(res.productName, res.matchRanges)}
+                        </p>
+                      </td>
+
+                      <td className="px-4 py-3 border-l border-slate-100 whitespace-nowrap tabular-nums">
+                        {res.detectedPrice ? (
+                          <span className="font-semibold text-slate-800">
+                            {res.detectedPrice}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 border-l border-slate-100 whitespace-nowrap tabular-nums bg-emerald-50/25">
+                        {saleAmount !== null ? (
+                          <span className="font-bold text-emerald-700">
+                            {formatPriceFa(saleAmount, res.priceUnit)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-3 border-l border-slate-100 text-xs text-slate-500">
+                        <div
+                          className="truncate max-w-[140px] font-medium text-slate-700"
+                          dir="auto"
+                          title={res.docFileName}
+                        >
+                          {res.docFileName.replace(/\.pdf$/i, '')}
+                        </div>
+                        <div className="mt-0.5 tabular-nums">
+                          صفحه {toPersianDigits(res.pageNumber)}
+                        </div>
+                      </td>
+
+                      <td className="px-2 py-3 text-center">
+                        <div className="inline-flex items-center justify-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyLine(res)}
+                            title="کپی نام کالا و قیمت‌ها"
+                            aria-label="کپی ردیف"
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                              isCopied
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+                            }`}
+                          >
+                            {isCopied ? (
+                              <Check className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-4 h-4" aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenResultPage(res.docId, res.pageNumber)}
+                            title="مشاهده در صفحه PDF"
+                            aria-label="مشاهده صفحه PDF"
+                            className="p-1.5 text-blue-700 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                          >
+                            <ArrowUpLeft className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Clean Stacked Cards */}
+          <div className="md:hidden divide-y divide-slate-200/80">
+            {results.map((res, idx) => {
+              const isCopied = copiedId === res.id;
+              const saleAmount =
+                res.priceAmount !== null
+                  ? calculateSalePrice(res.priceAmount, markupPercent, roundingStep)
+                  : null;
+
+              return (
+                <div key={res.id} className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <p
+                      className="text-sm font-medium text-slate-900 leading-[1.75] min-w-0 flex-1 whitespace-pre-wrap"
+                      dir="auto"
+                    >
+                      <span className="text-xs text-slate-400 tabular-nums me-1.5">
+                        {toPersianDigits(idx + 1)}.
+                      </span>
+                      {renderHighlightedText(res.productName, res.matchRanges)}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">
+                      <div className="text-slate-500">قیمت خرید</div>
+                      <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                        {res.detectedPrice ?? '—'}
+                      </div>
+                    </div>
+                    <div className="bg-emerald-50/70 rounded-lg px-3 py-2 border border-emerald-100">
+                      <div className="text-emerald-700">{saleHeaderLabel}</div>
+                      <div className="mt-0.5 text-sm font-bold text-emerald-800 tabular-nums">
+                        {saleAmount !== null
+                          ? formatPriceFa(saleAmount, res.priceUnit)
+                          : '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                    <span className="truncate" dir="auto">
+                      {res.docFileName.replace(/\.pdf$/i, '')} · صفحه{' '}
+                      {toPersianDigits(res.pageNumber)}
                     </span>
-                  ) : (
-                    <span className="text-xs text-slate-400">—</span>
-                  )}
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyLine(res)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg cursor-pointer"
+                      >
+                        {isCopied ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isCopied ? 'کپی شد' : 'کپی'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenResultPage(res.docId, res.pageNumber)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg cursor-pointer"
+                      >
+                        <span>صفحه</span>
+                        <ArrowUpLeft className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              )}
-
-              {/* Source file & page */}
-              <div className="min-w-0 flex flex-wrap md:flex-col items-center md:items-start gap-x-2 gap-y-0.5 text-xs text-slate-500">
-                <span
-                  className="truncate max-w-full font-medium text-slate-700"
-                  dir="auto"
-                  title={res.docFileName}
-                >
-                  {res.docFileName.replace(/\.pdf$/i, '')}
-                </span>
-                <span className="tabular-nums whitespace-nowrap">
-                  صفحه {toPersianDigits(res.pageNumber)}
-                </span>
-              </div>
-
-              {/* Actions */}
-              <div className="flex items-center md:justify-end gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyLine(res)}
-                  title="کپی این ردیف"
-                  aria-label="کپی این ردیف"
-                  className={`inline-flex items-center justify-center p-2 rounded-lg transition-colors min-h-[36px] min-w-[36px] cursor-pointer ${
-                    isCopied
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
-                  }`}
-                >
-                  {isCopied ? (
-                    <Check className="w-4 h-4 text-emerald-600" aria-hidden="true" />
-                  ) : (
-                    <Copy className="w-4 h-4" aria-hidden="true" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onOpenResultPage(res.docId, res.pageNumber)}
-                  title="مشاهده در صفحه PDF"
-                  className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap min-h-[36px] cursor-pointer"
-                >
-                  <span>صفحه</span>
-                  <ArrowUpLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }

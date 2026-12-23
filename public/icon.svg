@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Document sheet -->
+  <path d="M160 112C146.745 112 136 122.745 136 136V376C136 389.255 146.745 400 160 400H352C365.255 400 376 389.255 376 376V192L296 112H160Z" fill="#FFFFFF"/>
+  <!-- Folded corner -->
+  <path d="M296 112V168C296 181.255 306.745 192 320 192H376L296 112Z" fill="#BFDBFE"/>
+  <!-- RTL text lines -->
+  <rect x="208" y="228" width="124" height="22" rx="11" fill="#1E3A8A"/>
+  <rect x="180" y="274" width="152" height="22" rx="11" fill="#FBBF24"/>
+  <rect x="224" y="320" width="108" height="22" rx="11" fill="#CBD5E1"/>
+</svg>

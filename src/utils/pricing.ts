@@ -18,43 +18,36 @@ export const ROUNDING_OPTIONS: Array<{ value: RoundingStep; label: string }> = [
 
 export const MARKUP_PRESETS = [5, 10, 15, 20, 25, 30, 40, 50];
 
-// Parse Iranian/English price number strings into numeric amount
 function parseNumericString(rawNum: string): number | null {
   const ascii = toAsciiDigits(rawNum).trim();
   if (!ascii) return null;
 
-  // Replace Persian/Arabic separators
   const unified = ascii
     .replace(/٬/g, ',')
     .replace(/،/g, ',')
     .replace(/٫/g, '.')
     .replace(/\s+/g, '');
 
-  // If formatted with slashes (e.g. 25/400/000), treat as thousands separators
   if (/^\d{1,3}(?:\/\d{3})+$/.test(unified)) {
     const val = Number(unified.replace(/\//g, ''));
     return Number.isFinite(val) && val > 0 ? val : null;
   }
 
-  // Dot-separated thousands (e.g. 25.400.000 or 450.000)
   if (/^\d{1,3}(?:\.\d{3})+$/.test(unified)) {
     const val = Number(unified.replace(/\./g, ''));
     return Number.isFinite(val) && val > 0 ? val : null;
   }
 
-  // Comma-separated thousands (with optional decimal tail like 1,250.50)
   if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(unified)) {
     const val = Number(unified.replace(/,/g, ''));
     return Number.isFinite(val) && val > 0 ? val : null;
   }
 
-  // Plain integer or simple decimal
   if (/^\d+(?:\.\d{1,2})?$/.test(unified)) {
     const val = Number(unified);
     return Number.isFinite(val) && val > 0 ? val : null;
   }
 
-  // Mixed messy separators (e.g. 12,50000 or 12,50,000) - fallback strip commas/slashes
   const stripped = unified.replace(/[,/]/g, '');
   if (/^\d+$/.test(stripped)) {
     const val = Number(stripped);
@@ -67,7 +60,6 @@ function parseNumericString(rawNum: string): number | null {
 const NUM_TOKEN =
   '[0-9۰-۹٠-٩]{1,3}(?:[,٬،./\\s][0-9۰-۹٠-٩]{3})+(?:[.,٫][0-9۰-۹٠-٩]{1,2})?|[0-9۰-۹٠-٩]+(?:[.,٫][0-9۰-۹٠-٩]{1,2})?';
 
-// Match currency units using safe Unicode lookahead instead of ASCII \b
 const CURRENCY_AFTER_REGEX = new RegExp(
   `(${NUM_TOKEN})\\s*(هزار\\s*تومان|میلیون\\s*تومان|تومان|تومن|ریال|درهم|دلار|یورو|ت|\\$|€)(?![\\u0600-\\u06FFa-zA-Z])`,
   'g'
@@ -85,7 +77,10 @@ const PURE_CELL_NUM_REGEX =
   /^[0-9۰-۹٠-٩]{1,3}(?:[,٬،./\s][0-9۰-۹٠-٩]{3})*(?:[.,٫][0-9۰-۹٠-٩]{1,2})?$/;
 
 const STANDALONE_INT_REGEX =
-  /(?<![A-Za-z0-9۰-۹٠-٩])[0-9۰-۹٠-٩]{4,12}(?![A-Za-z0-9۰-۹٠-٩])/g;
+  /(?<![A-Za-z0-9۰-۹٠-٩])[0-9۰-۹٠-٩]{3,12}(?![A-Za-z0-9۰-۹٠-٩])/g;
+
+const UNIT_ONLY_REGEX =
+  /^(?:هزار\s*تومان|میلیون\s*تومان|تومان|تومن|ریال|درهم|دلار|یورو|\$|€)$/;
 
 function isLikelyYear(val: number): boolean {
   return (val >= 1390 && val <= 1415) || (val >= 2015 && val <= 2035);
@@ -93,7 +88,6 @@ function isLikelyYear(val: number): boolean {
 
 function isLikelyBarcodeOrCode(raw: string, amount: number): boolean {
   const digits = toAsciiDigits(raw).replace(/[^0-9]/g, '');
-  // Very long bare numbers without separators (>= 11 digits) are usually barcodes/phone numbers
   if (digits.length >= 11 && !/[,٬،./\s]/.test(raw)) return true;
   if (digits.startsWith('09') && digits.length === 11) return true;
   if (amount <= 0) return true;
@@ -105,11 +99,9 @@ function pickBestCandidate(candidates: ParsedPrice[]): ParsedPrice | null {
   const nonBarcodes = candidates.filter((c) => !isLikelyBarcodeOrCode(c.raw, c.amount));
   const pool = nonBarcodes.length > 0 ? nonBarcodes : candidates;
 
-  // Prefer non-year plausible values when multiple exist
   const nonYears = pool.filter((c) => !isLikelyYear(c.amount) || /[,٬،./]/.test(c.raw));
   const finalPool = nonYears.length > 0 ? nonYears : pool;
 
-  // Pick largest amount (in price lists, main price beats pack count/index/discount)
   let best = finalPool[0];
   for (let i = 1; i < finalPool.length; i++) {
     if (finalPool[i].amount > best.amount) {
@@ -121,7 +113,6 @@ function pickBestCandidate(candidates: ParsedPrice[]): ParsedPrice | null {
 
 /**
  * Extracts a genuine numeric price from a Persian/English product line or table row.
- * Supports comma, Persian comma (،), Arabic thousands (٬), slash (/), dot (.), and space grouping.
  */
 export function parsePriceFromLine(
   line: string,
@@ -129,7 +120,7 @@ export function parsePriceFromLine(
 ): ParsedPrice | null {
   if (!line || !line.trim()) return null;
 
-  // 1. Highest confidence: explicit number paired with a currency unit
+  // 1. Explicit number + currency unit
   const currencyCandidates: ParsedPrice[] = [];
 
   for (const m of line.matchAll(CURRENCY_AFTER_REGEX)) {
@@ -138,7 +129,7 @@ export function parsePriceFromLine(
     const amount = parseNumericString(rawNum);
     if (amount !== null) {
       currencyCandidates.push({
-        raw: `${rawNum} ${unit}`,
+        raw: m[0].trim(),
         amount,
         unit: unit === 'ت' ? 'تومان' : unit,
       });
@@ -151,7 +142,7 @@ export function parsePriceFromLine(
     const amount = parseNumericString(rawNum);
     if (amount !== null) {
       currencyCandidates.push({
-        raw: `${unit}${rawNum}`,
+        raw: m[0].trim(),
         amount,
         unit,
       });
@@ -162,20 +153,20 @@ export function parsePriceFromLine(
     return pickBestCandidate(currencyCandidates);
   }
 
-  // Detect ambient unit word on the line (e.g. price column separate from "تومان" cell)
   let lineUnit = '';
   if (/(?<![\u0600-\u06FF])(?:هزار\s*تومان)/.test(line)) lineUnit = 'هزار تومان';
+  else if (/(?<![\u0600-\u06FF])(?:میلیون\s*تومان)/.test(line)) lineUnit = 'میلیون تومان';
   else if (/(?<![\u0600-\u06FF])(?:تومان|تومن)/.test(line)) lineUnit = 'تومان';
   else if (/(?<![\u0600-\u06FF])ریال/.test(line)) lineUnit = 'ریال';
 
-  // 2. Pure numeric table cells (great for multi-column price lists)
+  // 2. Pure numeric table cells (best accuracy for multi-column price lists)
   if (cells && cells.length > 1) {
     const cellCandidates: ParsedPrice[] = [];
     for (const cell of cells) {
       const trimmed = cell.trim();
       if (!PURE_CELL_NUM_REGEX.test(trimmed)) continue;
       const amount = parseNumericString(trimmed);
-      if (amount !== null && amount >= 100) {
+      if (amount !== null && amount >= 50) {
         cellCandidates.push({ raw: trimmed, amount, unit: lineUnit });
       }
     }
@@ -189,7 +180,7 @@ export function parsePriceFromLine(
   for (const m of line.matchAll(FORMATTED_NUM_REGEX)) {
     const rawNum = m[0].trim();
     const amount = parseNumericString(rawNum);
-    if (amount !== null && amount >= 100) {
+    if (amount !== null && amount >= 50) {
       formattedCandidates.push({ raw: rawNum, amount, unit: lineUnit });
     }
   }
@@ -210,7 +201,7 @@ export function parsePriceFromLine(
     return pickBestCandidate(spaceCandidates);
   }
 
-  // 5. Fallback: standalone large integer (>= 4 digits)
+  // 5. Standalone integer (>= 3 digits when not a bare year/row index if >= 1000 preferred)
   const intCandidates: ParsedPrice[] = [];
   for (const m of line.matchAll(STANDALONE_INT_REGEX)) {
     const rawNum = m[0].trim();
@@ -219,11 +210,87 @@ export function parsePriceFromLine(
       intCandidates.push({ raw: rawNum, amount, unit: lineUnit });
     }
   }
-  if (intCandidates.length > 0) {
-    return pickBestCandidate(intCandidates);
+  const bigInts = intCandidates.filter((c) => c.amount >= 1000);
+  if (bigInts.length > 0) {
+    return pickBestCandidate(bigInts);
   }
 
   return null;
+}
+
+/**
+ * Separates the clean product name from the detected price & stray currency/punctuation
+ * so the table clearly displays Product Name | Purchase Price | Sale Price.
+ */
+export function extractProductName(
+  lineText: string,
+  cells: string[] | undefined,
+  parsedPrice: ParsedPrice | null
+): string {
+  if (!parsedPrice) {
+    return lineText.trim();
+  }
+
+  // Prefer structured cells: keep descriptive cells, drop pure price & unit cells
+  if (cells && cells.length > 1) {
+    const kept: string[] = [];
+    let removedPriceOnce = false;
+
+    for (const rawCell of cells) {
+      const cell = rawCell.trim();
+      if (!cell) continue;
+      if (UNIT_ONLY_REGEX.test(cell)) continue;
+      if (!removedPriceOnce && cell === parsedPrice.raw.trim()) {
+        removedPriceOnce = true;
+        continue;
+      }
+      if (PURE_CELL_NUM_REGEX.test(cell)) {
+        const val = parseNumericString(cell);
+        if (val !== null && val === parsedPrice.amount && !removedPriceOnce) {
+          removedPriceOnce = true;
+          continue;
+        }
+        // Drop tiny standalone row numbers at the beginning (e.g. "1", "2", "14")
+        if (kept.length === 0 && val !== null && val < 500 && !/[.,٬،/]/.test(cell)) {
+          continue;
+        }
+      }
+      // If price is inside this descriptive cell, strip it cleanly
+      const cleaned = cell.includes(parsedPrice.raw)
+        ? cell.replace(parsedPrice.raw, '').replace(/\s{2,}/g, ' ').trim()
+        : cell;
+      if (cleaned && !UNIT_ONLY_REGEX.test(cleaned)) {
+        kept.push(cleaned);
+      }
+    }
+
+    const joined = kept
+      .join('  ')
+      .replace(/^[\s\-–—|:،,./]+|[\s\-–—|:،,./]+$/g, '')
+      .trim();
+    if (joined.length >= 2) {
+      return joined;
+    }
+  }
+
+  // Fallback for single-cell lines: strip raw matched price once
+  let cleaned = lineText;
+  if (parsedPrice.raw) {
+    const idx = cleaned.indexOf(parsedPrice.raw);
+    if (idx !== -1) {
+      cleaned = cleaned.slice(0, idx) + ' ' + cleaned.slice(idx + parsedPrice.raw.length);
+    }
+  }
+
+  cleaned = cleaned
+    .replace(/\b(?:قیمت(?:\s*خرید|\s*فروش|\s*واحد|\s*همکار|\s*مصرف)?)\s*[:：\-]?\s*/g, '')
+    .replace(/(?:قیمت(?:\s*خرید|\s*فروش|\s*واحد|\s*همکار|\s*مصرف)?)\s*[:：\-]?\s*/g, '')
+    .replace(/\s+(?:هزار\s*تومان|میلیون\s*تومان|تومان|تومن|ریال)\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-–—|:،,./]+|[\s\-–—|:،,./]+$/g, '')
+    .trim();
+
+  return cleaned.length >= 2 ? cleaned : lineText.trim();
 }
 
 export function calculateSalePrice(

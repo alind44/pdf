@@ -2,6 +2,7 @@ import type { CrossFileResult, ExtractedDocument } from '../types/pdf';
 import { toPersianDigits } from './persian';
 import {
   calculateSalePrice,
+  extractProductName,
   formatPriceFa,
   parsePriceFromLine,
   type RoundingStep,
@@ -86,32 +87,29 @@ export function downloadSearchResultsCsv(
 ): void {
   const markup = pricing?.markupPercent ?? 0;
   const rounding = pricing?.roundingStep ?? 0;
-  const hasMarkup = markup !== 0;
+  const saleHeader =
+    markup !== 0
+      ? `قیمت فروش (${markup > 0 ? '+' : ''}${toPersianDigits(markup)}٪)`
+      : 'قیمت فروش';
 
-  const header = hasMarkup
-    ? [
-        'ردیف',
-        'نام فایل',
-        'صفحه',
-        'قیمت پایه',
-        `قیمت فروش (${markup > 0 ? '+' : ''}${toPersianDigits(markup)}٪)`,
-        'متن ردیف محصول',
-      ]
-    : ['ردیف', 'نام فایل', 'صفحه', 'قیمت پایه', 'متن ردیف محصول'];
+  const header = ['ردیف', 'نام کالا', 'قیمت خرید', saleHeader, 'نام فایل', 'صفحه'];
 
   const rows = [
     header,
     ...results.map((r, idx) => {
       const baseText = r.detectedPrice ?? '';
       const saleText =
-        hasMarkup && r.priceAmount !== null
+        r.priceAmount !== null
           ? formatPriceFa(calculateSalePrice(r.priceAmount, markup, rounding), r.priceUnit)
           : '';
-      const rowText = r.cells.length > 1 ? r.cells.join(' | ') : r.lineText;
-
-      return hasMarkup
-        ? [String(idx + 1), r.docFileName, String(r.pageNumber), baseText, saleText, rowText]
-        : [String(idx + 1), r.docFileName, String(r.pageNumber), baseText, rowText];
+      return [
+        String(idx + 1),
+        r.productName,
+        baseText,
+        saleText,
+        r.docFileName,
+        String(r.pageNumber),
+      ];
     }),
   ];
 
@@ -126,27 +124,25 @@ export function downloadSearchResultsTxt(
 ): void {
   const markup = pricing?.markupPercent ?? 0;
   const rounding = pricing?.roundingStep ?? 0;
-  const hasMarkup = markup !== 0;
 
   const lines = [
-    query.trim() ? `نتایج جست‌وجو برای: ${query.trim()}` : 'لیست قیمت‌های شناسایی‌شده',
+    query.trim() ? `نتایج جست‌وجو برای: ${query.trim()}` : 'جدول کالاها و قیمت‌ها',
     `تعداد ردیف‌ها: ${toPersianDigits(results.length)}`,
-    ...(hasMarkup
-      ? [`درصد افزایش قیمت فروش: ${markup > 0 ? '+' : ''}${toPersianDigits(markup)}٪`]
+    ...(markup !== 0
+      ? [`درصد سود / افزایش قیمت فروش: ${markup > 0 ? '+' : ''}${toPersianDigits(markup)}٪`]
       : []),
     '----------------------------------------',
     '',
     ...results.map((r, idx) => {
-      const rowText = r.cells.length > 1 ? r.cells.join('\t') : r.lineText;
-      const basePart = r.detectedPrice ? ` | قیمت پایه: ${r.detectedPrice}` : '';
+      const basePart = r.detectedPrice ? `قیمت خرید: ${r.detectedPrice}` : 'قیمت خرید: —';
       const salePart =
-        hasMarkup && r.priceAmount !== null
-          ? ` | قیمت فروش: ${formatPriceFa(
+        r.priceAmount !== null
+          ? `قیمت فروش: ${formatPriceFa(
               calculateSalePrice(r.priceAmount, markup, rounding),
               r.priceUnit
             )}`
-          : '';
-      return `${toPersianDigits(idx + 1)}. ${rowText}${basePart}${salePart}\n   منبع: ${r.docFileName} — صفحه ${toPersianDigits(r.pageNumber)}`;
+          : 'قیمت فروش: —';
+      return `${toPersianDigits(idx + 1)}. ${r.productName}\t${basePart}\t${salePart}\t(${r.docFileName} - صفحه ${toPersianDigits(r.pageNumber)})`;
     }),
   ];
   const safeQuery = sanitizeFileName(query.trim()).slice(0, 40);
@@ -160,19 +156,14 @@ export function downloadDocumentsCsv(
 ): void {
   const markup = pricing?.markupPercent ?? 0;
   const rounding = pricing?.roundingStep ?? 0;
-  const hasMarkup = markup !== 0;
+  const saleHeader =
+    markup !== 0
+      ? `قیمت فروش (${markup > 0 ? '+' : ''}${toPersianDigits(markup)}٪)`
+      : 'قیمت فروش';
 
-  const header = hasMarkup
-    ? [
-        'نام فایل',
-        'صفحه',
-        'قیمت پایه',
-        `قیمت فروش (${markup > 0 ? '+' : ''}${toPersianDigits(markup)}٪)`,
-        'متن ردیف',
-      ]
-    : ['نام فایل', 'صفحه', 'قیمت پایه', 'متن ردیف'];
-
+  const header = ['ردیف', 'نام کالا', 'قیمت خرید', saleHeader, 'نام فایل', 'صفحه'];
   const rows: string[][] = [header];
+  let rowIndex = 1;
 
   for (const doc of docs) {
     if (doc.isScanned) continue;
@@ -188,18 +179,20 @@ export function downloadDocumentsCsv(
       for (const line of lineItems) {
         if (!line.text.trim()) continue;
         const parsed = parsePriceFromLine(line.text, line.cells);
+        const productName = extractProductName(line.text, line.cells, parsed);
         const baseText = parsed ? formatPriceFa(parsed.amount, parsed.unit) : '';
-        const saleText =
-          hasMarkup && parsed
-            ? formatPriceFa(calculateSalePrice(parsed.amount, markup, rounding), parsed.unit)
-            : '';
-        const rowText = line.cells.length > 1 ? line.cells.join(' | ') : line.text;
+        const saleText = parsed
+          ? formatPriceFa(calculateSalePrice(parsed.amount, markup, rounding), parsed.unit)
+          : '';
 
-        rows.push(
-          hasMarkup
-            ? [doc.fileName, String(page.pageNumber), baseText, saleText, rowText]
-            : [doc.fileName, String(page.pageNumber), baseText, rowText]
-        );
+        rows.push([
+          String(rowIndex++),
+          productName,
+          baseText,
+          saleText,
+          doc.fileName,
+          String(page.pageNumber),
+        ]);
       }
     }
   }

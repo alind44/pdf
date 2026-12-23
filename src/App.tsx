@@ -17,6 +17,7 @@ import type {
 } from './types/pdf';
 import { extractPdfDocument, PdfPasswordError } from './utils/pdfExtractor';
 import {
+  extractFrequentKeywords,
   findMatchesInPages,
   listPricedLines,
   searchAcrossDocuments,
@@ -49,6 +50,7 @@ import { LibrarySidebar } from './components/LibrarySidebar';
 import { MarkupBar } from './components/MarkupBar';
 import { CrossFileResults } from './components/CrossFileResults';
 import { PageCard } from './components/PageCard';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 interface ToastNotice {
   message: string;
@@ -72,6 +74,7 @@ export default function App() {
   const [copiedPageNum, setCopiedPageNum] = useState<number | null>(null);
   const [isWorkspaceDragging, setIsWorkspaceDragging] = useState(false);
   const [activeRawPdfBlob, setActiveRawPdfBlob] = useState<Blob | null>(null);
+  const [onlyPriced, setOnlyPriced] = useState(true);
   const [markupPercent, setMarkupPercent] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('matnnegar_markup_percent');
@@ -133,13 +136,8 @@ export default function App() {
       if (!active) return;
       if (saved.length > 0) {
         setDocuments(saved);
-        if (saved.length === 1) {
-          setSelectedDocId(saved[0].id);
-          setWorkspaceTab('pages');
-        } else {
-          setSelectedDocId('all');
-          setWorkspaceTab('search');
-        }
+        setSelectedDocId(saved.length === 1 ? saved[0].id : 'all');
+        setWorkspaceTab('search');
         setPhase({ status: 'ready' });
       }
       setHydrated(true);
@@ -288,7 +286,7 @@ export default function App() {
         showToast(`فایل «${lastProcessedDoc.baseName}» به‌روزرسانی شد.`);
       } else if (workingDocs.length === 1 && lastProcessedDoc) {
         setSelectedDocId(lastProcessedDoc.id);
-        setWorkspaceTab('pages');
+        setWorkspaceTab('search');
       } else if (addedCount > 0 || updatedCount > 0) {
         setSelectedDocId('all');
         setWorkspaceTab('search');
@@ -354,7 +352,7 @@ export default function App() {
       setPhase({ status: 'idle' });
     } else if (selectedDocId === docId) {
       setSelectedDocId(remaining.length === 1 ? remaining[0].id : 'all');
-      setWorkspaceTab(remaining.length === 1 ? 'pages' : 'search');
+      setWorkspaceTab('search');
       setActivePage(1);
     }
 
@@ -400,22 +398,43 @@ export default function App() {
     return documents;
   }, [activeDoc, documents]);
 
-  // Cross-file line results (shows search matches, or all detected priced lines when empty)
+  const frequentKeywords = useMemo(() => {
+    if (workspaceTab !== 'search') return [];
+    return extractFrequentKeywords(searchedDocs, 10);
+  }, [workspaceTab, searchedDocs]);
+
+  // Cross-file line results (shows search matches, or all detected rows when empty)
   const crossFileResults = useMemo(() => {
     if (workspaceTab !== 'search') return [];
     if (searchQuery.trim().length === 0) return [];
-    return searchAcrossDocuments(searchedDocs, searchQuery);
-  }, [workspaceTab, searchedDocs, searchQuery]);
+    return searchAcrossDocuments(searchedDocs, searchQuery, {
+      onlyPriced,
+      maxResults: 400,
+    });
+  }, [workspaceTab, searchedDocs, searchQuery, onlyPriced]);
 
-  const initialPricedLines = useMemo(() => {
-    if (workspaceTab !== 'search' || searchQuery.trim().length > 0) {
-      return { items: [], totalFound: 0 };
+  const initialRows = useMemo(() => {
+    if (workspaceTab !== 'search') {
+      return { items: [], totalFound: 0, totalPriced: 0 };
     }
-    return listPricedLines(searchedDocs, 300);
-  }, [workspaceTab, searchedDocs, searchQuery]);
+    return listPricedLines(searchedDocs, {
+      onlyPriced,
+      maxResults: 400,
+    });
+  }, [workspaceTab, searchedDocs, onlyPriced]);
 
   const displayedSearchResults =
-    searchQuery.trim().length > 0 ? crossFileResults : initialPricedLines.items;
+    searchQuery.trim().length > 0 ? crossFileResults : initialRows.items;
+
+  const handleQuickKeywordClick = (word: string) => {
+    setSearchQuery((prev) => {
+      const parts = prev.trim().split(/\s+/).filter(Boolean);
+      if (parts.includes(word)) {
+        return parts.filter((p) => p !== word).join(' ');
+      }
+      return [...parts, word].join(' ');
+    });
+  };
 
   // Exact in-page matches (used for Pages view highlighting + prev/next jumping)
   const pageSearchResults = useMemo(() => {
@@ -790,10 +809,6 @@ export default function App() {
                   onSelectDoc={(docId) => {
                     setSelectedDocId(docId);
                     setActivePage(1);
-                    const target = documents.find((d) => d.id === docId);
-                    if (target && !hasQuery) {
-                      setWorkspaceTab('pages');
-                    }
                   }}
                   onAddFilesClick={triggerAddFiles}
                   onDownloadDoc={handleDownloadDocTxt}
@@ -828,7 +843,16 @@ export default function App() {
                     <CrossFileResults
                       query={searchQuery}
                       results={displayedSearchResults}
-                      totalPricedCount={initialPricedLines.totalFound}
+                      totalRowsCount={
+                        searchQuery.trim().length > 0
+                          ? crossFileResults.length
+                          : initialRows.totalFound
+                      }
+                      totalPricedCount={initialRows.totalPriced}
+                      onlyPriced={onlyPriced}
+                      onOnlyPricedChange={setOnlyPriced}
+                      frequentKeywords={frequentKeywords}
+                      onQuickKeywordClick={handleQuickKeywordClick}
                       searchedDocs={searchedDocs}
                       markupPercent={markupPercent}
                       roundingStep={roundingStep}
@@ -892,6 +916,7 @@ export default function App() {
           </>
         )}
       </div>
+      <OfflineIndicator />
     </div>
   );
 }

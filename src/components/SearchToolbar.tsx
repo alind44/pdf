@@ -202,8 +202,8 @@ export function SearchToolbar({
                 onKeyDown={handleKeyDown}
                 placeholder={
                   activeDoc
-                    ? 'جست‌وجوی محصول، کد کالا یا کلمه در این فایل...'
-                    : 'نام محصول، مدل یا کد کالا را در تمام فایل‌ها جست‌وجو کنید...'
+                    ? 'جست‌وجوی کلمه‌به‌کلمه نام کالا (به هر ترتیبی، مثلاً: سامسونگ A55)...'
+                    : 'جست‌وجوی کلمه‌به‌کلمه در تمام فایل‌ها (به هر ترتیبی)...'
                 }
                 aria-label="جست‌وجو در متن فایل‌ها"
                 className="w-full ps-10 pe-10 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors min-h-[42px]"
@@ -226,7 +226,7 @@ export function SearchToolbar({
             {hasQuery && workspaceTab === 'search' && (
               <span className="text-sm text-slate-600 tabular-nums whitespace-nowrap px-1 shrink-0">
                 {crossFileResultCount > 0
-                  ? `${formatNumberFa(crossFileResultCount)} ردیف`
+                  ? `${formatNumberFa(crossFileResultCount)} کالا`
                   : 'موردی یافت نشد'}
               </span>
             )}
@@ -281,7 +281,7 @@ export function SearchToolbar({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  یافتن قیمت
+                  جدول قیمت‌ها
                 </button>
                 <button
                   type="button"

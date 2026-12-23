@@ -41,6 +41,7 @@ export interface CrossFileResult {
   docFileName: string;
   pageNumber: number;
   lineIndex: number;
+  productName: string;
   lineText: string;
   cells: string[];
   detectedPrice: string | null;
