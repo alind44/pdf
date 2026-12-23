@@ -35,12 +35,12 @@
 }
 
 .pdf-prose {
-  unicode-bidi: plaintext;
+  unicode-bidi: normal;
   text-align: start;
   line-height: 2;
   letter-spacing: 0;
   word-break: break-word;
-  white-space: pre-wrap;
+  white-space: normal;
 }
 
 .search-mark {

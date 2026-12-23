@@ -265,7 +265,8 @@ export function extractProductName(
     }
 
     const joined = kept
-      .join('  ')
+      .join(' ')
+      .replace(/\s+/g, ' ')
       .replace(/^[\s\-–—|:،,./]+|[\s\-–—|:،,./]+$/g, '')
       .trim();
     if (joined.length >= 2) {

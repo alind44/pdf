@@ -13,6 +13,9 @@ import {
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+/** Bump whenever PDF BiDi / spacing reconstruction improves to refresh cached docs */
+export const CURRENT_EXTRACTOR_VERSION = 2;
+
 interface RawTextChunk {
   str: string;
   isSpaceOnly: boolean;
@@ -22,6 +25,7 @@ interface RawTextChunk {
   endX: number;
   y: number;
   centerY: number;
+  fontSize: number;
   height: number;
   width: number;
   hasEOL: boolean;
@@ -30,17 +34,27 @@ interface RawTextChunk {
 
 interface TextLine {
   centerY: number;
-  y: number;
   height: number;
   chunks: RawTextChunk[];
 }
 
 function isPunctuationLeading(s: string): boolean {
-  return /^[.,،؛:!?؟)\]}»›%٪\-–—/\\]/.test(s);
+  return /^[.,،؛:!?؟)\]}»›%٪]/.test(s);
 }
 
 function isPunctuationTrailing(s: string): boolean {
-  return /[(\[{«‹\-–—/\\]$/.test(s);
+  return /^[(\[{«‹]/.test(s) || /[(\[{«‹]$/.test(s);
+}
+
+function isPureLtrToken(s: string): boolean {
+  // Contains Latin letters or digits and NO Persian/Arabic letters
+  if (hasRtlScript(s)) return false;
+  return /[A-Za-z0-9۰-۹٠-٩]/.test(s);
+}
+
+function isNeutralConnector(s: string): boolean {
+  // Connectors like "-", "/", "+", "×", "." between two LTR chunks stay in the same LTR run
+  return /^[-–—/+×x.,:()[\]]+$/.test(s.trim());
 }
 
 function needsScriptBoundarySpace(prevStr: string, nextStr: string): boolean {
@@ -54,18 +68,160 @@ function needsScriptBoundarySpace(prevStr: string, nextStr: string): boolean {
   const prevIsLatNum = isLatinOrDigit(lastCh);
   const nextIsLatNum = isLatinOrDigit(firstCh);
 
-  // Separate Persian letters from Latin letters/digits (e.g. "آیفون15" -> "آیفون 15", "2500تومان" -> "2500 تومان")
-  // Never split two Persian letters or two Latin/digit chars
   return (prevIsAr && nextIsLatNum) || (prevIsLatNum && nextIsAr);
+}
+
+/**
+ * Inside a single RTL cell, consecutive LTR chunks (e.g. "Samsung", "Galaxy", "A55", "256GB")
+ * were reversed when the line was sorted right-to-left.
+ * Group contiguous LTR runs and sort each run left-to-right to restore natural reading order.
+ */
+function reorderLtrRunsInsideRtlCell(chunks: RawTextChunk[]): RawTextChunk[] {
+  const result: RawTextChunk[] = [];
+  let i = 0;
+
+  while (i < chunks.length) {
+    const chunk = chunks[i];
+    if (chunk.isSpaceOnly) {
+      result.push(chunk);
+      i++;
+      continue;
+    }
+
+    const trimmed = chunk.str.trim();
+    if (isPureLtrToken(trimmed)) {
+      let j = i;
+      const run: RawTextChunk[] = [];
+
+      while (j < chunks.length) {
+        const c = chunks[j];
+        if (c.isSpaceOnly) {
+          // Include space inside run only if another LTR/connector follows
+          let k = j + 1;
+          while (k < chunks.length && chunks[k].isSpaceOnly) k++;
+          if (k < chunks.length && isPureLtrToken(chunks[k].str.trim())) {
+            run.push(c);
+            j++;
+            continue;
+          }
+          break;
+        }
+        const t = c.str.trim();
+        if (isPureLtrToken(t)) {
+          run.push(c);
+          j++;
+        } else if (isNeutralConnector(t)) {
+          // Keep connector in LTR run if followed by an LTR token
+          let k = j + 1;
+          while (k < chunks.length && chunks[k].isSpaceOnly) k++;
+          if (k < chunks.length && isPureLtrToken(chunks[k].str.trim())) {
+            run.push(c);
+            j++;
+          } else {
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+
+      const visibleCount = run.filter((c) => !c.isSpaceOnly).length;
+      if (visibleCount > 1) {
+        // Restore left-to-right order inside this English/number phrase
+        const orderedRun = [...run].sort((a, b) => {
+          const diff = a.x - b.x;
+          if (Math.abs(diff) > 0.5) return diff;
+          return a.streamIndex - b.streamIndex;
+        });
+        result.push(...orderedRun);
+      } else {
+        result.push(...run);
+      }
+      i = j;
+    } else {
+      result.push(chunk);
+      i++;
+    }
+  }
+
+  return result;
+}
+
+function joinCellChunks(
+  chunks: RawTextChunk[],
+  isRtlLine: boolean
+): string {
+  const ordered = isRtlLine ? reorderLtrRunsInsideRtlCell(chunks) : chunks;
+  let text = '';
+  let prevVisible: RawTextChunk | null = null;
+  let hadSpaceBetween = false;
+
+  for (const chunk of ordered) {
+    if (chunk.isSpaceOnly) {
+      hadSpaceBetween = true;
+      continue;
+    }
+
+    const str = chunk.str.trim();
+    if (!str) continue;
+
+    if (prevVisible === null) {
+      text = str;
+      prevVisible = chunk;
+      hadSpaceBetween = false;
+      continue;
+    }
+
+    // Distance between chunks regardless of direction (since LTR runs may be reordered inside RTL cells)
+    const ltrGap = chunk.x - prevVisible.endX;
+    const rtlGap = prevVisible.x - chunk.endX;
+    const sameLtrRun =
+      isPureLtrToken(prevVisible.str.trim()) && isPureLtrToken(str);
+
+    const gap =
+      !isRtlLine || sameLtrRun ? ltrGap : Math.max(rtlGap, ltrGap);
+
+    const fontRef = Math.max(Math.min(prevVisible.fontSize, chunk.fontSize), 6.5);
+    const hasExplicitSpace =
+      hadSpaceBetween ||
+      prevVisible.hadTrailingSpace ||
+      chunk.hadLeadingSpace;
+
+    const leadingPunct = isPunctuationLeading(str);
+    const trailingPunct = isPunctuationTrailing(text);
+    const scriptBoundary = needsScriptBoundarySpace(text, str);
+
+    // Tight kerning / split Persian letters remain joined; real word gaps get exactly 1 space
+    const needsSpace =
+      hasExplicitSpace ||
+      gap > fontRef * 0.16 ||
+      (scriptBoundary && gap > -fontRef * 0.2);
+
+    if (
+      needsSpace &&
+      !(leadingPunct && gap <= fontRef * 0.45) &&
+      !(trailingPunct && gap <= fontRef * 0.45)
+    ) {
+      if (!text.endsWith(' ')) {
+        text += ' ';
+      }
+      text += str;
+    } else {
+      text += str;
+    }
+
+    prevVisible = chunk;
+    hadSpaceBetween = false;
+  }
+
+  return normalizePdfPersianText(text);
 }
 
 function buildLineCells(rawChunks: RawTextChunk[], isRtlLine: boolean): ExtractedLine | null {
   if (rawChunks.length === 0) return null;
 
-  // Keep space tokens separately to know when PDF explicitly placed a space between adjacent chunks
   const sorted = [...rawChunks].sort((a, b) => {
     if (isRtlLine) {
-      // Rightmost edge first for RTL lines; break near-ties by stream order
       const diff = b.endX - a.endX;
       if (Math.abs(diff) > 0.5) return diff;
       return a.streamIndex - b.streamIndex;
@@ -75,88 +231,53 @@ function buildLineCells(rawChunks: RawTextChunk[], isRtlLine: boolean): Extracte
     return a.streamIndex - b.streamIndex;
   });
 
-  // Walk sorted items and build visible cells while honoring explicit space tokens & physical gaps
-  const cells: string[] = [];
-  let currentCell = '';
+  // Partition line into table cells based on wide horizontal gaps
+  const cellGroups: RawTextChunk[][] = [];
+  let currentGroup: RawTextChunk[] = [];
   let prevVisible: RawTextChunk | null = null;
-  let hadSpaceTokenBetween = false;
   let maxSpaceWidthBetween = 0;
 
   for (const chunk of sorted) {
     if (chunk.isSpaceOnly) {
-      hadSpaceTokenBetween = true;
       maxSpaceWidthBetween = Math.max(maxSpaceWidthBetween, chunk.width);
+      currentGroup.push(chunk);
       continue;
     }
 
-    const str = chunk.str.trim();
-    if (!str) continue;
+    if (!chunk.str.trim()) continue;
 
-    if (prevVisible === null) {
-      currentCell = str;
-      prevVisible = chunk;
-      hadSpaceTokenBetween = false;
-      maxSpaceWidthBetween = 0;
-      continue;
-    }
+    if (prevVisible !== null) {
+      const gap = isRtlLine
+        ? prevVisible.x - chunk.endX
+        : chunk.x - prevVisible.endX;
 
-    // Physical gap between previous chunk and current chunk on the line
-    const gap = isRtlLine
-      ? prevVisible.x - chunk.endX
-      : chunk.x - prevVisible.endX;
+      const fontRef = Math.max(Math.min(prevVisible.fontSize, chunk.fontSize), 6.5);
+      const effectiveGap = Math.max(gap, maxSpaceWidthBetween);
 
-    const fontRef = Math.max(Math.min(prevVisible.height, chunk.height), 7);
-    const effectiveGap = Math.max(gap, maxSpaceWidthBetween);
-
-    const hasExplicitSpace =
-      hadSpaceTokenBetween ||
-      prevVisible.hadTrailingSpace ||
-      chunk.hadLeadingSpace;
-
-    // Large horizontal gap => separate table/price column
-    const isColumnGap = effectiveGap > fontRef * 1.15;
-
-    if (isColumnGap) {
-      const cleanedCell = normalizePdfPersianText(currentCell.replace(/ {2,}/g, ' ').trim());
-      if (cleanedCell) {
-        cells.push(cleanedCell);
-      }
-      currentCell = str;
-    } else {
-      const leadingPunct = isPunctuationLeading(str);
-      const trailingPunct = isPunctuationTrailing(currentCell);
-      const scriptBoundary = needsScriptBoundarySpace(currentCell, str);
-
-      const isWordGap =
-        hasExplicitSpace ||
-        gap > fontRef * 0.13 ||
-        (scriptBoundary && gap > -fontRef * 0.12);
-
-      if (isWordGap && !(leadingPunct && gap <= fontRef * 0.35) && !(trailingPunct && gap <= fontRef * 0.35)) {
-        // Avoid doubling space if currentCell already ends with whitespace
-        if (!/\s$/.test(currentCell)) {
-          currentCell += ' ';
+      // Wide gap => real table/price column separator (avoids splitting justified text)
+      if (effectiveGap > fontRef * 1.48) {
+        if (currentGroup.some((c) => !c.isSpaceOnly)) {
+          cellGroups.push(currentGroup);
         }
-        currentCell += str;
-      } else {
-        currentCell += str;
+        currentGroup = [];
       }
     }
 
+    currentGroup.push(chunk);
     prevVisible = chunk;
-    hadSpaceTokenBetween = false;
     maxSpaceWidthBetween = 0;
   }
 
-  const finalCell = normalizePdfPersianText(currentCell.replace(/ {2,}/g, ' ').trim());
-  if (finalCell) {
-    cells.push(finalCell);
+  if (currentGroup.some((c) => !c.isSpaceOnly)) {
+    cellGroups.push(currentGroup);
   }
+
+  const cells = cellGroups
+    .map((group) => joinCellChunks(group, isRtlLine))
+    .filter((c) => c.length > 0);
 
   if (cells.length === 0) return null;
 
-  // Flat text joins table columns with generous visual spacing (3 spaces)
-  // so copy/paste and search both preserve clear column boundaries
   const text = cells.length > 1 ? cells.join('   ') : cells[0];
 
   return {
@@ -186,14 +307,18 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
     const transform = item.transform ?? [1, 0, 0, 1, 0, 0];
     const x = transform[4] ?? 0;
     const y = transform[5] ?? 0;
-    const scaleY = Math.hypot(transform[2] ?? 0, transform[3] ?? 0);
     const scaleX = Math.hypot(transform[0] ?? 0, transform[1] ?? 0);
-    const height = Math.max(item.height || scaleY || scaleX || 10, 6);
+    const scaleY = Math.hypot(transform[2] ?? 0, transform[3] ?? 0);
+    const fontSize = Math.max(
+      scaleX > 0.5 ? scaleX : scaleY > 0.5 ? scaleY : item.height || 10,
+      6
+    );
+    const height = Math.max(item.height || scaleY || fontSize, 6);
 
     const isSpaceOnly = rawStr.trim().length === 0;
     const fallbackWidth = isSpaceOnly
-      ? Math.max(height * 0.25 * rawStr.length, 2)
-      : Math.max(height * 0.42 * rawStr.length, 2);
+      ? Math.max(fontSize * 0.28 * rawStr.length, 2)
+      : Math.max(fontSize * 0.48 * rawStr.length, 2);
     const width = item.width && item.width > 0 ? item.width : fallbackWidth;
 
     chunks.push({
@@ -204,7 +329,8 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
       x,
       endX: x + width,
       y,
-      centerY: y + height * 0.45,
+      centerY: y + fontSize * 0.45,
+      fontSize,
       height,
       width,
       hasEOL: Boolean(item.hasEOL),
@@ -214,31 +340,27 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
 
   if (chunks.length === 0) return { text: '', lines: [] };
 
-  // Group chunks into visual lines by vertical center so mixed fonts/numbers align cleanly
   const sortedByY = [...chunks].sort((a, b) => b.centerY - a.centerY);
   const rawLines: TextLine[] = [];
 
   for (const chunk of sortedByY) {
-    const tolerance = Math.max(chunk.height * 0.44, 3.2);
+    const tolerance = Math.max(chunk.fontSize * 0.45, 3.2);
     const targetLine = rawLines.find((line) => Math.abs(line.centerY - chunk.centerY) <= tolerance);
 
     if (targetLine) {
       targetLine.chunks.push(chunk);
-      targetLine.height = Math.max(targetLine.height, chunk.height);
+      targetLine.height = Math.max(targetLine.height, chunk.fontSize);
     } else {
       rawLines.push({
         centerY: chunk.centerY,
-        y: chunk.y,
-        height: chunk.height,
+        height: chunk.fontSize,
         chunks: [chunk],
       });
     }
   }
 
-  // Strictly order top-to-bottom
   rawLines.sort((a, b) => b.centerY - a.centerY);
 
-  // Estimate median vertical step to detect paragraph breaks
   const gaps: number[] = [];
   for (let i = 1; i < rawLines.length; i++) {
     const diff = rawLines[i - 1].centerY - rawLines[i].centerY;
@@ -272,7 +394,6 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
     lines.push(builtLine);
   }
 
-  // Build readable flat text preserving column spacing and paragraph gaps
   const outputParts: string[] = [];
   for (const line of lines) {
     if (line.gapBefore > 0 && outputParts.length > 0) {
@@ -314,14 +435,16 @@ export class PdfPasswordError extends Error {
 }
 
 export async function extractPdfDocument(
-  file: File,
+  file: Blob & { name?: string },
   options?: {
     id?: string;
+    fileName?: string;
     password?: string;
     onProgress?: (currentPage: number, totalPages: number) => void;
     signal?: AbortSignal;
   }
 ): Promise<ExtractedDocument> {
+  const fileName = options?.fileName ?? file.name ?? 'document.pdf';
   const buffer = await file.arrayBuffer();
   const data = new Uint8Array(buffer);
 
@@ -369,8 +492,8 @@ export async function extractPdfDocument(
 
     const doc: ExtractedDocument = {
       id: options?.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-      fileName: file.name,
-      baseName: stripPdfExtension(file.name),
+      fileName,
+      baseName: stripPdfExtension(fileName),
       fileSize: file.size,
       pageCount: totalPages,
       pages,
@@ -379,6 +502,7 @@ export async function extractPdfDocument(
       totalChars,
       isScanned,
       updatedAt: Date.now(),
+      extractorVersion: CURRENT_EXTRACTOR_VERSION,
     };
 
     doc.fullText = buildExportText(doc);

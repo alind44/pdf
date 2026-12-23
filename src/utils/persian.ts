@@ -57,6 +57,14 @@ export function hasRtlScript(text: string): boolean {
   return ARABIC_CHAR_REGEX.test(text);
 }
 
+/**
+ * Returns 'rtl' whenever text contains any Persian/Arabic letter so mixed lines
+ * starting with English brands (e.g. "Samsung A55 گوشی سامسونگ") stay properly right-aligned.
+ */
+export function getTextDirection(text: string): 'rtl' | 'ltr' {
+  return ARABIC_CHAR_REGEX.test(text) ? 'rtl' : 'ltr';
+}
+
 export function isArabicOrPersianLetter(ch: string): boolean {
   return /[\u0621-\u064A\u0671-\u06D3\u06F0-\u06F9\uFB50-\uFDFF\uFE70-\uFEFF]/.test(ch);
 }
@@ -66,8 +74,11 @@ export function isLatinOrDigit(ch: string): boolean {
 }
 
 /**
- * Normalizes Arabic presentation forms that many Persian PDF generators emit
- * back to standard logical Unicode Persian characters while preserving spaces.
+ * Cleans Persian/English PDF text:
+ * - Decodes Arabic presentation forms back to standard Unicode letters
+ * - Normalizes Arabic Yeh/Kaf to Persian Yeh/Kaf
+ * - Strips invisible BiDi/zero-width noise (while keeping ZWNJ \u200C)
+ * - Tidies uneven spaces and spaces around punctuation
  */
 export function normalizePdfPersianText(text: string): string {
   let result = text.replace(PRESENTATION_FORM_REGEX, (segment) =>
@@ -79,7 +90,13 @@ export function normalizePdfPersianText(text: string): string {
     .replace(/\u0649/g, '\u06CC') // Alef Maksura -> Persian Yeh
     .replace(/\u0643/g, '\u06A9') // Arabic Kaf -> Persian Kaf
     .replace(/\u00A0/g, ' ') // Non-breaking space -> normal space
-    .replace(/[\u200B\uFEFF]/g, ''); // Remove zero-width noise (keep ZWNJ \u200C!)
+    .replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '') // Strip stray BiDi marks & zero-width noise
+    .replace(/\u200C{2,}/g, '\u200C') // Collapse duplicate ZWNJs
+    .replace(/\s+\u200C|\u200C\s+/g, ' ') // Don't keep ZWNJ next to a real space
+    .replace(/[ \t]+/g, ' ') // Uniform single space inside a cell/segment
+    .replace(/ +([.,،؛:!?؟)\]}»›])/g, '$1') // No stray space before closing punct
+    .replace(/([(\[{«‹]) +/g, '$1') // No stray space after opening punct
+    .trim();
 
   return result;
 }

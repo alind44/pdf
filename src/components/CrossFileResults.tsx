@@ -6,7 +6,7 @@ import {
   downloadSearchResultsCsv,
   downloadSearchResultsTxt,
 } from '../utils/clipboard';
-import { formatNumberFa, toPersianDigits } from '../utils/persian';
+import { formatNumberFa, getTextDirection, toPersianDigits } from '../utils/persian';
 import {
   calculateSalePrice,
   formatPriceFa,
@@ -267,8 +267,8 @@ export function CrossFileResults({
 
                       <td className="px-4 py-3 border-l border-slate-100 min-w-[220px]">
                         <p
-                          className="text-slate-900 font-medium leading-[1.75] whitespace-pre-wrap break-words"
-                          dir="auto"
+                          className="text-slate-900 font-medium leading-[1.75] whitespace-normal break-words"
+                          dir={getTextDirection(res.productName)}
                         >
                           {renderHighlightedText(res.productName, res.matchRanges)}
                         </p>
@@ -297,7 +297,7 @@ export function CrossFileResults({
                       <td className="px-3 py-3 border-l border-slate-100 text-xs text-slate-500">
                         <div
                           className="truncate max-w-[140px] font-medium text-slate-700"
-                          dir="auto"
+                          dir={getTextDirection(res.docFileName)}
                           title={res.docFileName}
                         >
                           {res.docFileName.replace(/\.pdf$/i, '')}
@@ -357,8 +357,8 @@ export function CrossFileResults({
                 <div key={res.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <p
-                      className="text-sm font-medium text-slate-900 leading-[1.75] min-w-0 flex-1 whitespace-pre-wrap"
-                      dir="auto"
+                      className="text-sm font-medium text-slate-900 leading-[1.75] min-w-0 flex-1 whitespace-normal break-words"
+                      dir={getTextDirection(res.productName)}
                     >
                       <span className="text-xs text-slate-400 tabular-nums me-1.5">
                         {toPersianDigits(idx + 1)}.
@@ -385,7 +385,7 @@ export function CrossFileResults({
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                    <span className="truncate" dir="auto">
+                    <span className="truncate" dir={getTextDirection(res.docFileName)}>
                       {res.docFileName.replace(/\.pdf$/i, '')} · صفحه{' '}
                       {toPersianDigits(res.pageNumber)}
                     </span>

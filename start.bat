@@ -1,50 +1,62 @@
 @echo off
-chcp 65001 >nul
-title متن‌نگار پی‌دی‌اف
+cd /d "%~dp0"
+title MatnNegar PDF Launcher
 
 echo ========================================
-echo   در حال راه‌اندازی متن‌نگار پی‌دی‌اف...
+echo   Starting MatnNegar PDF...
 echo ========================================
 echo.
 
 where node >nul 2>nul
-if %errorlevel% neq 0 (
-  echo [خطا] Node.js روی سیستم شما نصب نیست.
-  echo لطفاً ابتدا نسخه LTS (نسخه 22 یا بالاتر) را از https://nodejs.org دانلود و نصب کنید.
-  echo.
-  pause
-  exit /b 1
-)
+if errorlevel 1 goto :no_node
 
-echo نسخه Node.js:
+echo Node.js version:
 node -v
 echo.
 
-if not exist "node_modules" (
-  echo در حال نصب پکیج‌ها (این مرحله فقط بار اول انجام می‌شود)...
-  call npm install
-  if %errorlevel% neq 0 (
-    echo.
-    echo [خطا] نصب پکیج‌ها ناموفق بود. با --legacy-peer-deps دوباره تلاش می‌شود...
-    call npm install --legacy-peer-deps
-    if %errorlevel% neq 0 (
-      echo.
-      echo [خطا] نصب ناموفق بود. اتصال اینترنت و نسخه Node.js را بررسی کنید.
-      pause
-      exit /b 1
-    )
-  )
-  echo.
-)
+if exist "node_modules\vite" goto :run_app
 
-echo در حال اجرای برنامه روی http://localhost:3000 ...
-echo برای توقف برنامه، این پنجره را ببندید.
+echo Installing packages (first time only)...
+call npm install
+if errorlevel 1 goto :retry_install
 echo.
+goto :run_app
 
+:retry_install
+echo.
+echo Retrying install with --legacy-peer-deps...
+call npm install --legacy-peer-deps
+if errorlevel 1 goto :install_failed
+echo.
+goto :run_app
+
+:run_app
+echo Starting app at http://localhost:3000 ...
+echo Keep this window open while using the app. Close it to stop.
+echo.
 call npx vite --port=3000 --open
+if errorlevel 1 goto :run_failed
+exit /b 0
 
-if %errorlevel% neq 0 (
-  echo.
-  echo [خطا] اجرای برنامه با مشکل مواجه شد.
-  pause
-)
+:no_node
+echo [ERROR] Node.js is not installed on this computer.
+echo Please install Node.js LTS version 22 or newer from:
+echo https://nodejs.org
+echo.
+pause
+exit /b 1
+
+:install_failed
+echo.
+echo [ERROR] Failed to install packages.
+echo Please check your internet connection and Node.js version 22+.
+echo.
+pause
+exit /b 1
+
+:run_failed
+echo.
+echo [ERROR] Failed to start the app.
+echo.
+pause
+exit /b 1

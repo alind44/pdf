@@ -26,6 +26,7 @@ export interface ExtractedDocument {
   totalChars: number;
   isScanned: boolean;
   updatedAt: number;
+  extractorVersion?: number;
 }
 
 export interface SearchMatch {

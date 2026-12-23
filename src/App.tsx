@@ -15,7 +15,11 @@ import type {
   ViewMode,
   WorkspaceTab,
 } from './types/pdf';
-import { extractPdfDocument, PdfPasswordError } from './utils/pdfExtractor';
+import {
+  CURRENT_EXTRACTOR_VERSION,
+  extractPdfDocument,
+  PdfPasswordError,
+} from './utils/pdfExtractor';
 import {
   extractFrequentKeywords,
   findMatchesInPages,
@@ -129,7 +133,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   }, []);
 
-  // Load saved monthly PDF library from IndexedDB on boot
+  // Load saved monthly PDF library from IndexedDB on boot and silently upgrade outdated extractions
   useEffect(() => {
     let active = true;
     void loadSavedDocuments().then((saved) => {
@@ -141,6 +145,37 @@ export default function App() {
         setPhase({ status: 'ready' });
       }
       setHydrated(true);
+
+      const outdated = saved.filter(
+        (doc) => (doc.extractorVersion ?? 1) < CURRENT_EXTRACTOR_VERSION
+      );
+      if (outdated.length === 0) return;
+
+      void (async () => {
+        for (const oldDoc of outdated) {
+          if (!active) break;
+          try {
+            const rawBlob = await loadRawPdfFromDb(oldDoc.id);
+            if (!active || !rawBlob) continue;
+            const upgraded = await extractPdfDocument(rawBlob, {
+              id: oldDoc.id,
+              fileName: oldDoc.fileName,
+            });
+            if (!active) break;
+            const refreshed: ExtractedDocument = {
+              ...upgraded,
+              updatedAt: oldDoc.updatedAt,
+            };
+            await saveDocumentToDb(refreshed);
+            if (!active) break;
+            setDocuments((prev) =>
+              prev.map((d) => (d.id === oldDoc.id ? refreshed : d))
+            );
+          } catch {
+            // Skip encrypted or unreadable cached blobs without interrupting the user
+          }
+        }
+      })();
     });
     return () => {
       active = false;

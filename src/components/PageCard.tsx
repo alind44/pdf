@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { Copy, Check } from 'lucide-react';
 import type { ExtractedLine, ExtractedPage, SearchMatch } from '../types/pdf';
-import { formatNumberFa, toPersianDigits } from '../utils/persian';
+import { formatNumberFa, getTextDirection, toPersianDigits } from '../utils/persian';
 import {
   calculateSalePrice,
   formatPriceFa,
@@ -105,7 +105,10 @@ function renderStructuredLines(
           key={`row-${idx}`}
           className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-1.5 border-b border-slate-100/80 last:border-b-0"
         >
-          <div className="flex-1 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 min-w-0">
+          <div
+            dir={getTextDirection(line.text)}
+            className="flex-1 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 min-w-0"
+          >
             {line.cells.map((cell, cIdx) => {
               const foundIdx = line.text.indexOf(cell, cellOffset - safeLineStart);
               const absStart = foundIdx >= 0 ? safeLineStart + foundIdx : cellOffset;
@@ -115,8 +118,8 @@ function renderStructuredLines(
               return (
                 <span
                   key={`cell-${idx}-${cIdx}`}
-                  dir="auto"
-                  className={`whitespace-pre-wrap leading-[1.85] ${
+                  dir={getTextDirection(cell)}
+                  className={`whitespace-normal leading-[1.85] ${
                     isLast ? 'tabular-nums font-medium text-slate-900' : 'text-slate-800'
                   }`}
                 >
@@ -138,7 +141,7 @@ function renderStructuredLines(
           key={`line-${idx}`}
           className={`mb-1.5 ${saleLabel ? 'flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5' : ''}`}
         >
-          <p className="pdf-prose min-w-0">
+          <p dir={getTextDirection(line.text)} className="pdf-prose min-w-0">
             {renderSegmentWithMatches(line.text, safeLineStart, matches, activeMatchGlobalIndex)}
           </p>
           {saleLabel && (
@@ -184,7 +187,7 @@ function renderFallbackText(
         key={i}
         className={`mb-1.5 ${saleLabel ? 'flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5' : ''}`}
       >
-        <p className="pdf-prose min-w-0">
+        <p dir={getTextDirection(line)} className="pdf-prose min-w-0">
           {renderSegmentWithMatches(line, start, matches, activeMatchGlobalIndex)}
         </p>
         {saleLabel && (
