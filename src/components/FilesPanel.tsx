@@ -1,4 +1,4 @@
-import { useState, useCallback, type DragEvent } from 'react';
+import { useState, useMemo, useCallback, type DragEvent } from 'react';
 import {
   FolderOpen,
   Upload,
@@ -8,13 +8,17 @@ import {
   Download,
   ArrowRight,
   BookOpen,
+  Search,
+  X,
 } from 'lucide-react';
 import type { ExtractedDocument } from '../types/pdf';
 import {
   formatDateFa,
   formatFileSizeFa,
   getTextDirection,
+  normalizeQueryForSearch,
   toPersianDigits,
+  tokenizeSearchQuery,
 } from '../utils/persian';
 
 interface FilesPanelProps {
@@ -25,6 +29,9 @@ interface FilesPanelProps {
   onDeleteDoc: (docId: string) => void;
   onDownloadDocTxt: (doc: ExtractedDocument) => void;
   onOpenDocPages: (docId: string) => void;
+  onSearchInDoc: (docId: string) => void;
+  activeScopeDocId?: string | 'all';
+  garbledDocIds?: Set<string>;
   onBackToSearch: () => void;
 }
 
@@ -36,9 +43,24 @@ export function FilesPanel({
   onDeleteDoc,
   onDownloadDocTxt,
   onOpenDocPages,
+  onSearchInDoc,
+  activeScopeDocId = 'all',
+  garbledDocIds,
   onBackToSearch,
 }: FilesPanelProps) {
   const [isDragging, setIsDragging] = useState(false);
+  const [fileSearchQuery, setFileSearchQuery] = useState('');
+
+  const filteredDocuments = useMemo(() => {
+    const tokens = tokenizeSearchQuery(fileSearchQuery);
+    if (tokens.length === 0) return documents;
+    return documents.filter((doc) => {
+      const normalizedName = normalizeQueryForSearch(doc.fileName);
+      return tokens.every((tok) => normalizedName.includes(tok));
+    });
+  }, [documents, fileSearchQuery]);
+
+  const hasFileFilter = fileSearchQuery.trim().length > 0;
 
   const handleDragOver = useCallback(
     (e: DragEvent<HTMLDivElement>) => {
@@ -135,89 +157,177 @@ export function FilesPanel({
       {/* Saved Files List */}
       {documents.length > 0 && (
         <div className="bg-white rounded-2xl border border-[#DBEAFE] overflow-hidden">
-          <div className="px-5 py-3 bg-[#F8FBFF] border-b border-[#DBEAFE] text-xs font-semibold text-[#3B61A8]">
-            لیست فایل‌های بارگذاری‌شده
+          <div className="px-4 sm:px-5 py-3 bg-[#F8FBFF] border-b border-[#DBEAFE] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#3B61A8] tabular-nums">
+              <span>لیست فایل‌های بارگذاری‌شده</span>
+              <span className="text-[#64748B] font-normal">
+                (
+                {hasFileFilter
+                  ? `${toPersianDigits(filteredDocuments.length)} از ${toPersianDigits(documents.length)}`
+                  : toPersianDigits(documents.length)}
+                )
+              </span>
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search
+                className="w-4 h-4 text-[#1D4ED8] pointer-events-none absolute start-3 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={fileSearchQuery}
+                onChange={(e) => setFileSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && hasFileFilter) {
+                    e.preventDefault();
+                    setFileSearchQuery('');
+                  }
+                }}
+                placeholder="جست‌وجو در نام فایل‌ها و لیست‌ها..."
+                aria-label="جست‌وجو در نام فایل‌ها و لیست‌ها"
+                className="w-full ps-9 pe-8 py-1.5 text-xs sm:text-sm bg-white border border-[#DBEAFE] focus:border-[#1D4ED8] rounded-lg text-[#0F2A5F] placeholder:text-[#94A3B8] focus:outline-none transition-colors"
+              />
+              {hasFileFilter && (
+                <button
+                  type="button"
+                  onClick={() => setFileSearchQuery('')}
+                  aria-label="پاک کردن جست‌وجوی فایل"
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#1D4ED8] rounded transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="divide-y divide-[#EFF6FF]">
-            {documents.map((doc) => (
-              <div
-                key={doc.id}
-                className="px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F8FBFF] transition-colors"
+          {filteredDocuments.length === 0 ? (
+            <div className="px-6 py-10 text-center">
+              <div className="w-10 h-10 mx-auto rounded-xl bg-[#EFF6FF] text-[#1D4ED8] flex items-center justify-center">
+                <Search className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <p className="mt-3 text-sm font-semibold text-[#0F2A5F]">
+                فایلی با نام «{fileSearchQuery.trim()}» پیدا نشد
+              </p>
+              <button
+                type="button"
+                onClick={() => setFileSearchQuery('')}
+                className="mt-3 px-3.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors cursor-pointer"
               >
-                <div className="flex items-start gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] flex items-center justify-center shrink-0 mt-0.5">
-                    <FileText className="w-4 h-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <div
-                      className="text-sm font-semibold text-[#0F2A5F] truncate"
-                      dir={getTextDirection(doc.fileName)}
-                      title={doc.fileName}
-                    >
-                      {doc.fileName}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B] tabular-nums">
-                      <span>{toPersianDigits(doc.pageCount)} صفحه</span>
-                      <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-                      <span>{formatFileSizeFa(doc.fileSize)}</span>
-                      <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-                      <span>{formatDateFa(doc.updatedAt)}</span>
-                      {doc.isScanned && (
-                        <>
+                نمایش همه فایل‌ها
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EFF6FF]">
+              {filteredDocuments.map((doc) => {
+                const isScoped = activeScopeDocId === doc.id;
+                return (
+                  <div
+                    key={doc.id}
+                    className={`px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                      isScoped ? 'bg-[#F0F7FF]' : 'hover:bg-[#F8FBFF]'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                          isScoped
+                            ? 'bg-[#1D4ED8] text-white'
+                            : 'bg-[#EFF6FF] text-[#1D4ED8]'
+                        }`}
+                      >
+                        <FileText className="w-4 h-4" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <div
+                          className="text-sm font-semibold text-[#0F2A5F] truncate"
+                          dir={getTextDirection(doc.fileName)}
+                          title={doc.fileName}
+                        >
+                          {doc.fileName}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B] tabular-nums">
+                          <span>{toPersianDigits(doc.pageCount)} صفحه</span>
                           <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-                          <span className="text-amber-700 font-medium">اسکن‌شده</span>
+                          <span>{formatFileSizeFa(doc.fileSize)}</span>
+                          <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+                          <span>{formatDateFa(doc.updatedAt)}</span>
+                          {doc.isScanned && (
+                            <>
+                              <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+                              <span className="text-amber-700 font-medium">اسکن‌شده</span>
+                            </>
+                          )}
+                          {garbledDocIds?.has(doc.id) && (
+                            <>
+                              <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+                              <span className="text-amber-700 font-medium">فونت غیراستاندارد (نمای تصویری)</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
+                      {!doc.isScanned && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onSearchInDoc(doc.id)}
+                            title="جست‌وجو فقط در این لیست"
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                              isScoped
+                                ? 'bg-[#1D4ED8] text-white'
+                                : 'text-white bg-[#1D4ED8] hover:bg-[#1E40AF]'
+                            }`}
+                          >
+                            <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>سرچ در این لیست</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenDocPages(doc.id)}
+                            title="مشاهده صفحات PDF"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>صفحات</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDownloadDocTxt(doc)}
+                            title="دانلود متن (TXT)"
+                            aria-label={`دانلود متن ${doc.fileName}`}
+                            className="p-2 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-lg transition-colors cursor-pointer"
+                          >
+                            <Download className="w-4 h-4" aria-hidden="true" />
+                          </button>
                         </>
                       )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                  {!doc.isScanned && (
-                    <>
                       <button
                         type="button"
-                        onClick={() => onOpenDocPages(doc.id)}
-                        title="مشاهده صفحات PDF"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors cursor-pointer"
-                      >
-                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>صفحات</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDownloadDocTxt(doc)}
-                        title="دانلود متن (TXT)"
-                        aria-label={`دانلود متن ${doc.fileName}`}
+                        onClick={() => onReplaceDoc(doc.id)}
+                        title="جایگزینی با نسخه جدید"
+                        aria-label={`جایگزینی ${doc.fileName}`}
                         className="p-2 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-lg transition-colors cursor-pointer"
                       >
-                        <Download className="w-4 h-4" aria-hidden="true" />
+                        <RefreshCw className="w-4 h-4" aria-hidden="true" />
                       </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onReplaceDoc(doc.id)}
-                    title="جایگزینی با نسخه جدید"
-                    aria-label={`جایگزینی ${doc.fileName}`}
-                    className="p-2 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-lg transition-colors cursor-pointer"
-                  >
-                    <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteDoc(doc.id)}
-                    title="حذف فایل"
-                    aria-label={`حذف ${doc.fileName}`}
-                    className="p-2 text-[#64748B] hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteDoc(doc.id)}
+                        title="حذف فایل"
+                        aria-label={`حذف ${doc.fileName}`}
+                        className="p-2 text-[#64748B] hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </main>

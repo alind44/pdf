@@ -129,7 +129,7 @@ function renderStructuredLines(
             })}
           </div>
           {saleLabel && (
-            <span className="text-xs font-bold text-emerald-700 tabular-nums whitespace-nowrap shrink-0">
+            <span className="text-xs font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap shrink-0">
               فروش: {saleLabel}
             </span>
           )}
@@ -145,7 +145,7 @@ function renderStructuredLines(
             {renderSegmentWithMatches(line.text, safeLineStart, matches, activeMatchGlobalIndex)}
           </p>
           {saleLabel && (
-            <span className="text-xs font-bold text-emerald-700 tabular-nums whitespace-nowrap shrink-0">
+            <span className="text-xs font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap shrink-0">
               فروش: {saleLabel}
             </span>
           )}
@@ -191,7 +191,7 @@ function renderFallbackText(
           {renderSegmentWithMatches(line, start, matches, activeMatchGlobalIndex)}
         </p>
         {saleLabel && (
-          <span className="text-xs font-bold text-emerald-700 tabular-nums whitespace-nowrap shrink-0">
+          <span className="text-xs font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap shrink-0">
             فروش: {saleLabel}
           </span>
         )}

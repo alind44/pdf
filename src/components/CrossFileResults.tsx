@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { Copy, Check, ArrowUpLeft, Search } from 'lucide-react';
 import type { CrossFileResult, ExtractedDocument } from '../types/pdf';
 import { copyTextToClipboard } from '../utils/clipboard';
@@ -22,6 +22,8 @@ interface CrossFileResultsProps {
   markupPercent: number;
   roundingStep: RoundingStep;
   onOpenResultPage: (docId: string, pageNumber: number) => void;
+  isPending?: boolean;
+  onShowMore?: () => void;
 }
 
 function renderHighlightedText(
@@ -51,7 +53,7 @@ function renderHighlightedText(
   return parts;
 }
 
-export function CrossFileResults({
+export const CrossFileResults = memo(function CrossFileResults({
   query,
   results,
   totalRowsCount,
@@ -64,12 +66,15 @@ export function CrossFileResults({
   markupPercent,
   roundingStep,
   onOpenResultPage,
+  isPending = false,
+  onShowMore,
 }: CrossFileResultsProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const totalPages = searchedDocs.reduce((s, d) => s + d.pageCount, 0);
   const hasQuery = query.trim().length > 0;
   const hasMarkup = markupPercent !== 0;
+  const remainingCount = Math.max(0, totalRowsCount - results.length);
 
   const saleHeaderLabel = hasMarkup
     ? `قیمت فروش (${markupPercent > 0 ? '+' : ''}${toPersianDigits(markupPercent)}٪)`
@@ -99,13 +104,17 @@ export function CrossFileResults({
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-[#DBEAFE] overflow-hidden">
+    <div
+      className={`bg-white rounded-2xl border border-[#DBEAFE] overflow-hidden transition-opacity ${
+        isPending ? 'opacity-75' : 'opacity-100'
+      }`}
+    >
       {/* Clean Table Top Bar */}
       <div className="px-4 sm:px-5 py-3 border-b border-[#DBEAFE] bg-[#F8FBFF] flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm font-semibold text-[#0F2A5F] tabular-nums">
             {hasQuery
-              ? `${formatNumberFa(results.length)} کالا`
+              ? `${formatNumberFa(totalRowsCount)} کالا`
               : `${formatNumberFa(totalRowsCount)} ردیف`}
           </span>
 
@@ -380,8 +389,22 @@ export function CrossFileResults({
               );
             })}
           </div>
+          {remainingCount > 0 && onShowMore && (
+            <div className="px-4 py-3.5 bg-[#F8FBFF] border-t border-[#DBEAFE] flex flex-wrap items-center justify-center gap-3">
+              <span className="text-xs text-[#64748B] tabular-nums">
+                نمایش {formatNumberFa(results.length)} از {formatNumberFa(totalRowsCount)} مورد
+              </span>
+              <button
+                type="button"
+                onClick={onShowMore}
+                className="px-4 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-white border border-[#DBEAFE] hover:bg-[#EFF6FF] rounded-lg transition-colors cursor-pointer"
+              >
+                نمایش نتایج بیشتر
+              </button>
+            </div>
+          )}
         </>
       )}
     </div>
   );
-}
+});

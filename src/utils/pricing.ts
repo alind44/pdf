@@ -49,7 +49,7 @@ function parseNumericString(rawNum: string): number | null {
   }
 
   const stripped = unified.replace(/[,/]/g, '');
-  if (/^\d+$/.test(stripped)) {
+  if (/^\d+$/.test(stripped) && !/,\d{1,2}$/.test(unified) && !/,\d{4,}$/.test(unified)) {
     const val = Number(stripped);
     return Number.isFinite(val) && val > 0 ? val : null;
   }
@@ -68,7 +68,7 @@ const CURRENCY_AFTER_REGEX = new RegExp(
 const CURRENCY_BEFORE_REGEX = new RegExp(`(\\$|€)\\s*(${NUM_TOKEN})`, 'g');
 
 const FORMATTED_NUM_REGEX =
-  /(?<![A-Za-z0-9۰-۹٠-٩])[0-9۰-۹٠-٩]{1,3}(?:[,٬،./][0-9۰-۹٠-٩]{3})+(?:[.,٫][0-9۰-۹٠-٩]{1,2})?(?![A-Za-z0-9۰-۹٠-٩])/g;
+  /(?<![A-Za-z0-9۰-۹٠-٩,٬،\u0600-\u06FF])[0-9۰-۹٠-٩]{1,3}(?:[,٬،./][0-9۰-۹٠-٩]{3})+(?:[.,٫][0-9۰-۹٠-٩]{1,2})?(?![A-Za-z0-9۰-۹٠-٩,٬،])/g;
 
 const SPACE_GROUPED_NUM_REGEX =
   /(?<![A-Za-z0-9۰-۹٠-٩])[0-9۰-۹٠-٩]{1,3}(?:\s+[0-9۰-۹٠-٩]{3}){1,3}(?![A-Za-z0-9۰-۹٠-٩])/g;
@@ -120,12 +120,26 @@ export function parsePriceFromLine(
 ): ParsedPrice | null {
   if (!line || !line.trim()) return null;
 
+  // Strip forward/reversed date strings (e.g. 1405/09/28 or 82/90/5041) so year digits never look like prices
+  const sanitizedLine = line.replace(
+    /(?<![0-9۰-۹٠-٩,٬])[0-9۰-۹٠-٩]{1,4}\s*\/\s*[0-9۰-۹٠-٩]{1,2}\s*\/\s*[0-9۰-۹٠-٩]{1,4}(?![0-9۰-۹٠-٩,٬])/g,
+    ' '
+  );
+  if (!sanitizedLine.trim()) return null;
+
+  // Skip malformed truncated comma numbers (e.g. "11,600,00" where the last group has < 3 digits)
+  const isMalformedGrouped = (raw: string): boolean => {
+    const ascii = toAsciiDigits(raw).replace(/٬|،/g, ',');
+    return /,\d{3},\d{1,2}$/.test(ascii) || /,\d{1,2},\d{3}/.test(ascii);
+  };
+
   // 1. Explicit number + currency unit
   const currencyCandidates: ParsedPrice[] = [];
 
-  for (const m of line.matchAll(CURRENCY_AFTER_REGEX)) {
+  for (const m of sanitizedLine.matchAll(CURRENCY_AFTER_REGEX)) {
     const rawNum = m[1].trim();
     const unit = m[2].trim();
+    if (isMalformedGrouped(rawNum)) continue;
     const amount = parseNumericString(rawNum);
     if (amount !== null) {
       currencyCandidates.push({
@@ -136,9 +150,10 @@ export function parsePriceFromLine(
     }
   }
 
-  for (const m of line.matchAll(CURRENCY_BEFORE_REGEX)) {
+  for (const m of sanitizedLine.matchAll(CURRENCY_BEFORE_REGEX)) {
     const unit = m[1].trim();
     const rawNum = m[2].trim();
+    if (isMalformedGrouped(rawNum)) continue;
     const amount = parseNumericString(rawNum);
     if (amount !== null) {
       currencyCandidates.push({
@@ -165,6 +180,7 @@ export function parsePriceFromLine(
     for (const cell of cells) {
       const trimmed = cell.trim();
       if (!PURE_CELL_NUM_REGEX.test(trimmed)) continue;
+      if (isMalformedGrouped(trimmed)) continue;
       const amount = parseNumericString(trimmed);
       if (amount !== null && amount >= 50) {
         cellCandidates.push({ raw: trimmed, amount, unit: lineUnit });
@@ -177,8 +193,9 @@ export function parsePriceFromLine(
 
   // 3. Formatted thousands-separated numbers (e.g., 25,400,000 | 25/400/000 | ۲۵٬۴۰۰٬۰۰۰ | 25.400.000)
   const formattedCandidates: ParsedPrice[] = [];
-  for (const m of line.matchAll(FORMATTED_NUM_REGEX)) {
+  for (const m of sanitizedLine.matchAll(FORMATTED_NUM_REGEX)) {
     const rawNum = m[0].trim();
+    if (isMalformedGrouped(rawNum)) continue;
     const amount = parseNumericString(rawNum);
     if (amount !== null && amount >= 50) {
       formattedCandidates.push({ raw: rawNum, amount, unit: lineUnit });
@@ -190,7 +207,7 @@ export function parsePriceFromLine(
 
   // 4. Space-grouped thousands (e.g., "25 400 000" or "۱ ۲۵۰ ۰۰۰")
   const spaceCandidates: ParsedPrice[] = [];
-  for (const m of line.matchAll(SPACE_GROUPED_NUM_REGEX)) {
+  for (const m of sanitizedLine.matchAll(SPACE_GROUPED_NUM_REGEX)) {
     const rawNum = m[0].trim();
     const amount = parseNumericString(rawNum);
     if (amount !== null && amount >= 1000) {
@@ -201,10 +218,19 @@ export function parsePriceFromLine(
     return pickBestCandidate(spaceCandidates);
   }
 
-  // 5. Standalone integer (>= 3 digits when not a bare year/row index if >= 1000 preferred)
+  // 5. Standalone integer (>= 4 digits preferred; ignore numbers glued to broken letters/commas)
   const intCandidates: ParsedPrice[] = [];
-  for (const m of line.matchAll(STANDALONE_INT_REGEX)) {
+  for (const m of sanitizedLine.matchAll(STANDALONE_INT_REGEX)) {
     const rawNum = m[0].trim();
+    const startIdx = m.index ?? 0;
+    const endIdx = startIdx + rawNum.length;
+    const prevChar = startIdx > 0 ? sanitizedLine[startIdx - 1] : '';
+    const nextChar = endIdx < sanitizedLine.length ? sanitizedLine[endIdx] : '';
+    // Skip fragments of broken comma-grouped numbers like "11,600,00"
+    if (prevChar === ',' || nextChar === ',' || prevChar === '٬' || nextChar === '٬') continue;
+    // Skip tokens glued directly to Persian/Arabic letters (common in corrupted PDFs like "و340")
+    if (/[\u0600-\u06FF]/.test(prevChar) || /[\u0600-\u06FF]/.test(nextChar)) continue;
+
     const amount = parseNumericString(rawNum);
     if (amount !== null && !isLikelyBarcodeOrCode(rawNum, amount)) {
       intCandidates.push({ raw: rawNum, amount, unit: lineUnit });

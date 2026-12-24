@@ -4,6 +4,7 @@ import {
   useRef,
   useEffect,
   useCallback,
+  useDeferredValue,
   type ChangeEvent,
   type DragEvent,
 } from 'react';
@@ -19,6 +20,8 @@ import {
   Check,
   Download,
   ArrowRight,
+  AlertTriangle,
+  Eye,
 } from 'lucide-react';
 import type {
   AppPhase,
@@ -31,11 +34,13 @@ import {
   extractPdfDocument,
   PdfPasswordError,
 } from './utils/pdfExtractor';
+import { assessPdfTextQuality, type PdfQualityReport } from './utils/pdfQuality';
 import {
-  extractFrequentKeywords,
+  buildSearchIndex,
+  extractKeywordsFromIndex,
   findMatchesInPages,
-  listPricedLines,
-  searchAcrossDocuments,
+  listIndexedRows,
+  searchIndexedRows,
 } from './utils/search';
 import {
   copyTextToClipboard,
@@ -65,6 +70,7 @@ import { PasswordPrompt } from './components/PasswordPrompt';
 import { ScannedNotice } from './components/ScannedNotice';
 import { CrossFileResults } from './components/CrossFileResults';
 import { PageCard } from './components/PageCard';
+import { PdfCanvasPage } from './components/PdfCanvasPage';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 interface ToastNotice {
@@ -72,12 +78,17 @@ interface ToastNotice {
   tone: 'success' | 'error';
 }
 
+const INITIAL_RESULT_LIMIT = 100;
+const RESULT_LIMIT_STEP = 150;
+
 export default function App() {
   const [documents, setDocuments] = useState<ExtractedDocument[]>([]);
   const [selectedDocId, setSelectedDocId] = useState<string | 'all'>('all');
+  const [searchScopeDocId, setSearchScopeDocId] = useState<string | 'all'>('all');
   const [activeSection, setActiveSection] = useState<AppSection>('search');
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAllRows, setShowAllRows] = useState(false);
+  const [resultLimit, setResultLimit] = useState(INITIAL_RESULT_LIMIT);
 
   const [phase, setPhase] = useState<AppPhase>({ status: 'idle' });
   const [hydrated, setHydrated] = useState(false);
@@ -87,6 +98,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>('single');
+  const [pageDisplayMode, setPageDisplayMode] = useState<'image' | 'text'>('text');
   const [activePage, setActivePage] = useState(1);
   const [copiedAll, setCopiedAll] = useState(false);
   const [copiedPageNum, setCopiedPageNum] = useState<number | null>(null);
@@ -435,12 +447,18 @@ export default function App() {
 
     if (remaining.length === 0) {
       setSelectedDocId('all');
+      setSearchScopeDocId('all');
       setSearchQuery('');
       setShowAllRows(false);
       setPhase({ status: 'idle' });
-    } else if (selectedDocId === docId) {
-      setSelectedDocId(remaining.length === 1 ? remaining[0].id : 'all');
-      setActivePage(1);
+    } else {
+      if (selectedDocId === docId) {
+        setSelectedDocId(remaining.length === 1 ? remaining[0].id : 'all');
+        setActivePage(1);
+      }
+      if (searchScopeDocId === docId) {
+        setSearchScopeDocId('all');
+      }
     }
 
     if (target) {
@@ -479,34 +497,71 @@ export default function App() {
     };
   }, [activeDoc]);
 
+  // Build the fast precomputed search index ONCE whenever documents change
+  const searchIndex = useMemo(() => buildSearchIndex(documents), [documents]);
+
+  const scopedDoc = useMemo(() => {
+    if (searchScopeDocId === 'all') return null;
+    return documents.find((d) => d.id === searchScopeDocId) ?? null;
+  }, [documents, searchScopeDocId]);
+
+  const effectiveScopeDocId = scopedDoc ? scopedDoc.id : 'all';
+
+  const scopedDocs = useMemo(
+    () => (scopedDoc ? [scopedDoc] : documents),
+    [scopedDoc, documents]
+  );
+
+  // Keep input typing instantaneous even on huge PDFs
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const effectiveSearchQuery =
+    searchQuery.trim() === '' ? '' : deferredSearchQuery;
+  const isSearchPending =
+    searchQuery.trim() !== '' && deferredSearchQuery !== searchQuery;
+
+  // Reset pagination slice when query, filter, or list scope changes
+  useEffect(() => {
+    setResultLimit(INITIAL_RESULT_LIMIT);
+  }, [effectiveSearchQuery, onlyPriced, effectiveScopeDocId]);
+
   const frequentKeywords = useMemo(() => {
     if (activeSection !== 'search' || documents.length === 0) return [];
-    return extractFrequentKeywords(documents, 8);
-  }, [activeSection, documents]);
-
-  const crossFileResults = useMemo(() => {
-    if (searchQuery.trim().length === 0) return [];
-    return searchAcrossDocuments(documents, searchQuery, {
-      onlyPriced,
-      maxResults: 400,
+    return extractKeywordsFromIndex(searchIndex, {
+      docId: effectiveScopeDocId,
+      limit: 8,
     });
-  }, [documents, searchQuery, onlyPriced]);
+  }, [activeSection, documents.length, searchIndex, effectiveScopeDocId]);
+
+  const crossFileResultBundle = useMemo(() => {
+    if (effectiveSearchQuery.trim().length === 0) {
+      return { items: [], totalFound: 0 };
+    }
+    return searchIndexedRows(searchIndex, effectiveSearchQuery, {
+      docId: effectiveScopeDocId,
+      onlyPriced,
+      maxResults: resultLimit,
+    });
+  }, [searchIndex, effectiveSearchQuery, effectiveScopeDocId, onlyPriced, resultLimit]);
 
   const initialRows = useMemo(() => {
     if (documents.length === 0) {
       return { items: [], totalFound: 0, totalPriced: 0 };
     }
-    return listPricedLines(documents, {
+    return listIndexedRows(searchIndex, {
+      docId: effectiveScopeDocId,
       onlyPriced,
-      maxResults: 400,
+      maxResults: resultLimit,
     });
-  }, [documents, onlyPriced]);
+  }, [documents.length, searchIndex, effectiveScopeDocId, onlyPriced, resultLimit]);
 
   const hasQuery = searchQuery.trim().length > 0;
+  const hasEffectiveQuery = effectiveSearchQuery.trim().length > 0;
   const shouldShowTable = documents.length > 0 && (hasQuery || showAllRows);
-  const displayedSearchResults = hasQuery ? crossFileResults : initialRows.items;
+  const displayedSearchResults = hasEffectiveQuery
+    ? crossFileResultBundle.items
+    : initialRows.items;
 
-  const handleQuickKeywordClick = (word: string) => {
+  const handleQuickKeywordClick = useCallback((word: string) => {
     setSearchQuery((prev) => {
       const parts = prev.trim().split(/\s+/).filter(Boolean);
       if (parts.includes(word)) {
@@ -514,7 +569,19 @@ export default function App() {
       }
       return [...parts, word].join(' ');
     });
-  };
+  }, []);
+
+  const handleShowMoreResults = useCallback(() => {
+    setResultLimit((prev) => prev + RESULT_LIMIT_STEP);
+  }, []);
+
+  const handleSearchInDoc = useCallback((docId: string) => {
+    setSearchScopeDocId(docId);
+    setActiveSection('search');
+    setResultLimit(INITIAL_RESULT_LIMIT);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.setTimeout(() => searchInputRef.current?.focus(), 60);
+  }, []);
 
   // In-page matches for Pages view
   const pageSearchResults = useMemo(() => {
@@ -528,13 +595,49 @@ export default function App() {
   const safeActiveMatchIndex =
     totalMatches > 0 ? Math.min(activeMatchIndex, totalMatches - 1) : -1;
 
-  const handleOpenResultPage = (docId: string, pageNumber: number) => {
-    setSelectedDocId(docId);
-    setActiveSection('pages');
-    setActivePage(pageNumber);
-    setViewMode('single');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  const qualityByDocId = useMemo(() => {
+    const map = new Map<string, PdfQualityReport>();
+    for (const doc of documents) {
+      map.set(doc.id, assessPdfTextQuality(doc));
+    }
+    return map;
+  }, [documents]);
+
+  const garbledDocs = useMemo(() => {
+    return documents.filter((d) => qualityByDocId.get(d.id)?.isLikelyGarbled);
+  }, [documents, qualityByDocId]);
+
+  const scopedGarbledDocs = useMemo(() => {
+    if (effectiveScopeDocId === 'all') return garbledDocs;
+    return garbledDocs.filter((d) => d.id === effectiveScopeDocId);
+  }, [garbledDocs, effectiveScopeDocId]);
+
+  const activeDocQuality = activeDoc ? qualityByDocId.get(activeDoc.id) : undefined;
+
+  const openDocViewer = useCallback(
+    (docId: string, pageNumber = 1, forceImage?: boolean) => {
+      const targetQuality = qualityByDocId.get(docId);
+      const targetDoc = documentsRef.current.find((d) => d.id === docId);
+      setSelectedDocId(docId);
+      setActivePage(pageNumber);
+      setViewMode('single');
+      setPageDisplayMode(
+        forceImage || targetQuality?.isLikelyGarbled || targetDoc?.isScanned
+          ? 'image'
+          : 'text'
+      );
+      setActiveSection('pages');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [qualityByDocId]
+  );
+
+  const handleOpenResultPage = useCallback(
+    (docId: string, pageNumber: number) => {
+      openDocViewer(docId, pageNumber);
+    },
+    [openDocViewer]
+  );
 
   const handleCopyAll = async () => {
     if (!activeDoc) return;
@@ -564,27 +667,42 @@ export default function App() {
 
   const handleDownloadTxt = () => {
     const pricing = { markupPercent, roundingStep };
-    if (hasQuery && crossFileResults.length > 0) {
-      downloadSearchResultsTxt(crossFileResults, searchQuery, pricing);
+    if (hasQuery) {
+      const allMatches = searchIndexedRows(searchIndex, searchQuery, {
+        docId: effectiveScopeDocId,
+        onlyPriced,
+        maxResults: 10000,
+      }).items;
+      if (allMatches.length > 0) {
+        downloadSearchResultsTxt(allMatches, searchQuery, pricing);
+        return;
+      }
+    }
+    if (scopedDocs.length === 1) {
+      downloadTextFile(scopedDocs[0].fullText, scopedDocs[0].baseName);
       return;
     }
-    if (documents.length === 1) {
-      downloadTextFile(documents[0].fullText, documents[0].baseName);
-      return;
-    }
-    if (documents.length > 0) {
-      downloadCombinedDocumentsTxt(documents);
+    if (scopedDocs.length > 0) {
+      downloadCombinedDocumentsTxt(scopedDocs);
     }
   };
 
   const handleDownloadCsv = () => {
     const pricing = { markupPercent, roundingStep };
-    if (hasQuery && crossFileResults.length > 0) {
-      downloadSearchResultsCsv(crossFileResults, searchQuery, pricing);
-      return;
+    if (hasQuery) {
+      const allMatches = searchIndexedRows(searchIndex, searchQuery, {
+        docId: effectiveScopeDocId,
+        onlyPriced,
+        maxResults: 10000,
+      }).items;
+      if (allMatches.length > 0) {
+        downloadSearchResultsCsv(allMatches, searchQuery, pricing);
+        return;
+      }
     }
-    if (documents.length > 0) {
-      downloadDocumentsCsv(documents, 'یدک-مارکت-لیست-قیمت', pricing);
+    if (scopedDocs.length > 0) {
+      const fileBase = scopedDoc ? scopedDoc.baseName : 'یدک-مارکت-لیست-قیمت';
+      downloadDocumentsCsv(scopedDocs, fileBase, pricing);
     }
   };
 
@@ -757,13 +875,10 @@ export default function App() {
             onReplaceDoc={triggerReplaceDoc}
             onDeleteDoc={handleDeleteDoc}
             onDownloadDocTxt={handleDownloadDocTxt}
-            onOpenDocPages={(docId) => {
-              setSelectedDocId(docId);
-              setActivePage(1);
-              setViewMode('single');
-              setActiveSection('pages');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onOpenDocPages={(docId) => openDocViewer(docId, 1)}
+            onSearchInDoc={handleSearchInDoc}
+            activeScopeDocId={effectiveScopeDocId}
+            garbledDocIds={new Set(garbledDocs.map((d) => d.id))}
             onBackToSearch={() => setActiveSection('search')}
           />
         ) : activeSection === 'pages' && activeDoc ? (
@@ -799,6 +914,33 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeRawPdfBlob && (
+                  <div className="flex items-center gap-0.5 p-0.5 bg-[#EFF6FF] border border-[#DBEAFE] rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setPageDisplayMode('image')}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        pageDisplayMode === 'image'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-[#3B61A8] hover:text-[#1D4ED8]'
+                      }`}
+                    >
+                      تصویر اصلی
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPageDisplayMode('text')}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        pageDisplayMode === 'text'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-[#3B61A8] hover:text-[#1D4ED8]'
+                      }`}
+                    >
+                      متن
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex items-center gap-0.5 p-0.5 bg-[#EFF6FF] border border-[#DBEAFE] rounded-lg">
                   <button
                     type="button"
@@ -856,26 +998,59 @@ export default function App() {
               </div>
             </div>
 
-            {activeDoc.isScanned ? (
+            {activeDocQuality?.isLikelyGarbled && (
+              <div
+                role="status"
+                className="bg-amber-50 border border-amber-200 rounded-2xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950"
+              >
+                <div className="flex items-start gap-2.5 text-sm leading-relaxed">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                  <p>
+                    فونت داخلی این PDF غیراستاندارد است؛ متن خام آن به‌هم‌ریخته استخراج می‌شود، اما در حالت <strong>«تصویر اصلی»</strong> همه‌چیز کاملاً خوانا نمایش داده می‌شود.
+                  </p>
+                </div>
+                {activeRawPdfBlob && pageDisplayMode !== 'image' && (
+                  <button
+                    type="button"
+                    onClick={() => setPageDisplayMode('image')}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Eye className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>نمایش تصویر اصلی</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeDoc.isScanned && !(pageDisplayMode === 'image' && activeRawPdfBlob) ? (
               <ScannedNotice
                 doc={activeDoc}
                 onSelectNewFile={() => triggerReplaceDoc(activeDoc.id)}
               />
             ) : (
               <>
-                {displayedPages.map((page) => (
-                  <PageCard
-                    key={page.pageNumber}
-                    page={page}
-                    totalPages={activeDoc.pageCount}
-                    pageMatches={pageSearchResults.matchesByPage.get(page.pageNumber) ?? []}
-                    activeMatchGlobalIndex={safeActiveMatchIndex}
-                    markupPercent={markupPercent}
-                    roundingStep={roundingStep}
-                    isCopied={copiedPageNum === page.pageNumber}
-                    onCopyPage={(p) => void handleCopyPage(p)}
-                  />
-                ))}
+                {displayedPages.map((page) =>
+                  pageDisplayMode === 'image' && activeRawPdfBlob ? (
+                    <PdfCanvasPage
+                      key={`canvas-${activeDoc.id}-${page.pageNumber}`}
+                      pdfBlob={activeRawPdfBlob}
+                      pageNumber={page.pageNumber}
+                      totalPages={activeDoc.pageCount}
+                    />
+                  ) : (
+                    <PageCard
+                      key={page.pageNumber}
+                      page={page}
+                      totalPages={activeDoc.pageCount}
+                      pageMatches={pageSearchResults.matchesByPage.get(page.pageNumber) ?? []}
+                      activeMatchGlobalIndex={safeActiveMatchIndex}
+                      markupPercent={markupPercent}
+                      roundingStep={roundingStep}
+                      isCopied={copiedPageNum === page.pageNumber}
+                      onCopyPage={(p) => void handleCopyPage(p)}
+                    />
+                  )
+                )}
 
                 {viewMode === 'single' && activeDoc.pageCount > 1 && (
                   <div className="flex items-center justify-between gap-4 pt-1 pb-4">
@@ -969,9 +1144,11 @@ export default function App() {
                   }
                 }}
                 placeholder={
-                  documents.length > 0
-                    ? 'نام کالا را بنویسید (کلمه‌به‌کلمه)...'
-                    : 'ابتدا فایل PDF را اضافه کنید یا اینجا بکشید...'
+                  documents.length === 0
+                    ? 'ابتدا فایل PDF را اضافه کنید یا اینجا بکشید...'
+                    : scopedDoc
+                    ? `جست‌وجو فقط در «${scopedDoc.baseName}»...`
+                    : 'نام کالا را بنویسید (کلمه‌به‌کلمه)...'
                 }
                 aria-label="جست‌وجوی کالا و قیمت"
                 className="w-full ps-12 pe-12 py-4 text-base bg-white border-2 border-white focus:border-blue-200 rounded-2xl text-[#0F2A5F] placeholder:text-[#64748B] focus:outline-none transition-colors"
@@ -991,7 +1168,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Minimal helper row beneath search */}
+            {/* Minimal helper & list scope row beneath search */}
             {documents.length === 0 ? (
               <div className="mt-5 flex justify-center">
                 <button
@@ -1004,7 +1181,55 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-blue-100">
+              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-xs sm:text-sm text-blue-100">
+                {documents.length > 1 && (
+                  <div className="inline-flex items-center gap-1">
+                    <select
+                      value={effectiveScopeDocId}
+                      onChange={(e) => {
+                        setSearchScopeDocId(e.target.value);
+                        searchInputRef.current?.focus();
+                      }}
+                      aria-label="انتخاب لیست برای جست‌وجو"
+                      dir={scopedDoc ? getTextDirection(scopedDoc.fileName) : 'rtl'}
+                      className={`rounded-lg px-2.5 py-1 text-xs sm:text-sm font-medium max-w-[220px] truncate focus:outline-none cursor-pointer transition-colors ${
+                        scopedDoc
+                          ? 'bg-white text-[#1D4ED8] border border-white'
+                          : 'bg-white/15 hover:bg-white/25 text-white border border-white/30 focus:border-white'
+                      }`}
+                    >
+                      <option value="all" className="text-[#0F2A5F] bg-white">
+                        همه لیست‌ها ({toPersianDigits(documents.length)})
+                      </option>
+                      {documents
+                        .filter((d) => !d.isScanned)
+                        .map((d) => (
+                          <option
+                            key={d.id}
+                            value={d.id}
+                            className="text-[#0F2A5F] bg-white"
+                          >
+                            فقط: {d.baseName}
+                          </option>
+                        ))}
+                    </select>
+                    {scopedDoc && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchScopeDocId('all');
+                          searchInputRef.current?.focus();
+                        }}
+                        title="بازگشت به جست‌وجو در همه لیست‌ها"
+                        aria-label="بازگشت به جست‌وجو در همه لیست‌ها"
+                        className="p-1.5 bg-white text-[#1D4ED8] hover:bg-blue-50 rounded-lg cursor-pointer transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setShowAllRows((prev) => !prev)}
@@ -1036,24 +1261,58 @@ export default function App() {
               </div>
             )}
 
+            {/* Non-standard font PDF notice on search screen */}
+            {shouldShowTable && scopedGarbledDocs.length > 0 && (
+              <div
+                role="status"
+                className="mt-5 bg-white border border-amber-300 rounded-2xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[#0F2A5F]"
+              >
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm leading-relaxed">
+                  <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" aria-hidden="true" />
+                  <p>
+                    فایل{' '}
+                    <strong dir={getTextDirection(scopedGarbledDocs[0].fileName)}>
+                      {scopedGarbledDocs[0].fileName}
+                    </strong>
+                    {scopedGarbledDocs.length > 1
+                      ? ` و ${toPersianDigits(scopedGarbledDocs.length - 1)} فایل دیگر`
+                      : ''}{' '}
+                    دارای فونت غیراستاندارد هستند و متن خام آن‌ها به‌هم‌ریخته استخراج می‌شود. برای خواندن دقیق قیمت‌ها از «تصویر اصلی PDF» استفاده کنید یا فایل اکسل اصلی را تهیه نمایید.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openDocViewer(scopedGarbledDocs[0].id, 1, true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>مشاهده تصویر اصلی</span>
+                </button>
+              </div>
+            )}
+
             {/* Results Table (only when user searches or toggles "نمایش همه قیمت‌ها") */}
             {shouldShowTable && (
-              <div className="mt-6">
+              <div className="mt-5">
                 <CrossFileResults
-                  query={searchQuery}
+                  query={effectiveSearchQuery}
                   results={displayedSearchResults}
                   totalRowsCount={
-                    hasQuery ? crossFileResults.length : initialRows.totalFound
+                    hasEffectiveQuery
+                      ? crossFileResultBundle.totalFound
+                      : initialRows.totalFound
                   }
                   totalPricedCount={initialRows.totalPriced}
                   onlyPriced={onlyPriced}
                   onOnlyPricedChange={setOnlyPriced}
                   frequentKeywords={frequentKeywords}
                   onQuickKeywordClick={handleQuickKeywordClick}
-                  searchedDocs={documents}
+                  searchedDocs={scopedDocs}
                   markupPercent={markupPercent}
                   roundingStep={roundingStep}
                   onOpenResultPage={handleOpenResultPage}
+                  isPending={isSearchPending}
+                  onShowMore={handleShowMoreResults}
                 />
               </div>
             )}
