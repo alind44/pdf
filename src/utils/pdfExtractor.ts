@@ -11,7 +11,16 @@ import {
   toPersianDigits,
 } from './persian';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+function resolveWorkerUrl(): string {
+  if (typeof window === 'undefined') return pdfWorkerUrl;
+  try {
+    return new URL(pdfWorkerUrl, window.location.href).href;
+  } catch {
+    return pdfWorkerUrl;
+  }
+}
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = resolveWorkerUrl();
 
 /** Bump whenever PDF BiDi / spacing reconstruction improves to refresh cached docs */
 export const CURRENT_EXTRACTOR_VERSION = 2;
@@ -445,81 +454,133 @@ export async function extractPdfDocument(
   }
 ): Promise<ExtractedDocument> {
   const fileName = options?.fileName ?? file.name ?? 'document.pdf';
+  if (file.size === 0) {
+    throw new Error('فایل انتخاب‌شده خالی است.');
+  }
+
+  // Ensure workerSrc is always a resolved absolute URL in the browser
+  pdfjsLib.GlobalWorkerOptions.workerSrc = resolveWorkerUrl();
+
   const buffer = await file.arrayBuffer();
-  const data = new Uint8Array(buffer);
+  if (buffer.byteLength === 0) {
+    throw new Error('فایل انتخاب‌شده خالی است.');
+  }
 
-  const loadingTask = pdfjsLib.getDocument({
-    data,
-    password: options?.password,
-    useSystemFonts: true,
-  });
+  const runAttempt = async (disableFontFace: boolean): Promise<ExtractedDocument> => {
+    const data = new Uint8Array(buffer.slice(0));
+    const loadingTask = pdfjsLib.getDocument({
+      data,
+      password: options?.password,
+      useSystemFonts: true,
+      cMapPacked: true,
+      disableFontFace,
+      verbosity: pdfjsLib.VerbosityLevel.ERRORS,
+    });
 
-  try {
-    const pdfDoc = await loadingTask.promise;
-    const totalPages = pdfDoc.numPages;
-    const pages: ExtractedPage[] = [];
+    try {
+      const pdfDoc = await loadingTask.promise;
+      const totalPages = pdfDoc.numPages;
+      const pages: ExtractedPage[] = [];
 
-    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-      if (options?.signal?.aborted) {
-        throw new DOMException('Extraction aborted', 'AbortError');
+      for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+        if (options?.signal?.aborted) {
+          throw new DOMException('Extraction aborted', 'AbortError');
+        }
+
+        options?.onProgress?.(pageNum, totalPages);
+
+        let pageText = '';
+        let lines: ExtractedLine[] = [];
+
+        try {
+          const page = await pdfDoc.getPage(pageNum);
+          try {
+            const textContent = await page.getTextContent({
+              includeMarkedContent: false,
+            });
+            const reconstructed = reconstructPageContent(textContent.items);
+            pageText = reconstructed.text;
+            lines = reconstructed.lines;
+          } finally {
+            page.cleanup();
+          }
+        } catch (pageErr) {
+          if (pageErr instanceof DOMException && pageErr.name === 'AbortError') {
+            throw pageErr;
+          }
+          console.warn(`Skipping unreadable page ${pageNum} in ${fileName}:`, pageErr);
+        }
+
+        const wordCount = countWords(pageText);
+        const charCount = pageText.replace(/\s/g, '').length;
+
+        pages.push({
+          pageNumber: pageNum,
+          text: pageText,
+          lines,
+          wordCount,
+          charCount,
+        });
       }
 
-      options?.onProgress?.(pageNum, totalPages);
+      const totalWords = pages.reduce((sum, p) => sum + p.wordCount, 0);
+      const totalChars = pages.reduce((sum, p) => sum + p.charCount, 0);
+      const isScanned = totalChars < 5;
 
-      const page = await pdfDoc.getPage(pageNum);
-      const textContent = await page.getTextContent({
-        includeMarkedContent: false,
-      });
+      const doc: ExtractedDocument = {
+        id: options?.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        fileName,
+        baseName: stripPdfExtension(fileName),
+        fileSize: file.size,
+        pageCount: totalPages,
+        pages,
+        fullText: '',
+        totalWords,
+        totalChars,
+        isScanned,
+        updatedAt: Date.now(),
+        extractorVersion: CURRENT_EXTRACTOR_VERSION,
+      };
 
-      const { text: pageText, lines } = reconstructPageContent(textContent.items);
-      const wordCount = countWords(pageText);
-      const charCount = pageText.replace(/\s/g, '').length;
-
-      pages.push({
-        pageNumber: pageNum,
-        text: pageText,
-        lines,
-        wordCount,
-        charCount,
-      });
-
-      page.cleanup();
+      doc.fullText = buildExportText(doc);
+      return doc;
+    } finally {
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // Never mask extraction errors with cleanup errors
+      }
     }
+  };
 
-    const totalWords = pages.reduce((sum, p) => sum + p.wordCount, 0);
-    const totalChars = pages.reduce((sum, p) => sum + p.charCount, 0);
-    const isScanned = totalChars < 5;
-
-    const doc: ExtractedDocument = {
-      id: options?.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-      fileName,
-      baseName: stripPdfExtension(fileName),
-      fileSize: file.size,
-      pageCount: totalPages,
-      pages,
-      fullText: '',
-      totalWords,
-      totalChars,
-      isScanned,
-      updatedAt: Date.now(),
-      extractorVersion: CURRENT_EXTRACTOR_VERSION,
-    };
-
-    doc.fullText = buildExportText(doc);
-    return doc;
+  try {
+    return await runAttempt(false);
   } catch (err: unknown) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
 
-    const maybePdfErr = err as { name?: string; code?: number };
+    const maybePdfErr = err as { name?: string; code?: number; message?: string };
     if (maybePdfErr?.name === 'PasswordException') {
-      const wrongPassword = maybePdfErr.code === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD;
+      const wrongPassword =
+        maybePdfErr.code === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD;
       throw new PdfPasswordError(wrongPassword);
     }
 
-    throw err;
-  } finally {
-    await loadingTask.destroy();
+    // Retry once with safer font handling if the first parse hit a font/worker quirk
+    try {
+      return await runAttempt(true);
+    } catch (retryErr: unknown) {
+      if (retryErr instanceof DOMException && retryErr.name === 'AbortError') {
+        throw retryErr;
+      }
+      const retryPdfErr = retryErr as { name?: string; code?: number };
+      if (retryPdfErr?.name === 'PasswordException') {
+        const wrongPassword =
+          retryPdfErr.code === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD;
+        throw new PdfPasswordError(wrongPassword);
+      }
+      throw retryErr;
+    }
   }
 }

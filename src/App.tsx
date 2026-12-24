@@ -7,13 +7,24 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from 'react';
-import { ChevronRight, ChevronLeft, Upload, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+  Search,
+  X,
+  Upload,
+  ChevronRight,
+  ChevronLeft,
+  CheckCircle2,
+  AlertCircle,
+  Copy,
+  Check,
+  Download,
+  ArrowRight,
+} from 'lucide-react';
 import type {
   AppPhase,
   ExtractedDocument,
   ExtractedPage,
   ViewMode,
-  WorkspaceTab,
 } from './types/pdf';
 import {
   CURRENT_EXTRACTOR_VERSION,
@@ -42,16 +53,16 @@ import {
   saveDocumentToDb,
   saveRawPdfToDb,
 } from './utils/storage';
-import { toPersianDigits } from './utils/persian';
+import { getTextDirection, toPersianDigits } from './utils/persian';
 import type { RoundingStep } from './utils/pricing';
 import { Header } from './components/Header';
-import { UploadDropzone } from './components/UploadDropzone';
+import { YadakLogo } from './components/YadakLogo';
+import { MenuDrawer, type AppSection } from './components/MenuDrawer';
+import { ProfitPanel } from './components/ProfitPanel';
+import { FilesPanel } from './components/FilesPanel';
 import { ExtractingState } from './components/ExtractingState';
 import { PasswordPrompt } from './components/PasswordPrompt';
 import { ScannedNotice } from './components/ScannedNotice';
-import { SearchToolbar } from './components/SearchToolbar';
-import { LibrarySidebar } from './components/LibrarySidebar';
-import { MarkupBar } from './components/MarkupBar';
 import { CrossFileResults } from './components/CrossFileResults';
 import { PageCard } from './components/PageCard';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -64,7 +75,10 @@ interface ToastNotice {
 export default function App() {
   const [documents, setDocuments] = useState<ExtractedDocument[]>([]);
   const [selectedDocId, setSelectedDocId] = useState<string | 'all'>('all');
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('search');
+  const [activeSection, setActiveSection] = useState<AppSection>('search');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showAllRows, setShowAllRows] = useState(false);
+
   const [phase, setPhase] = useState<AppPhase>({ status: 'idle' });
   const [hydrated, setHydrated] = useState(false);
 
@@ -72,13 +86,14 @@ export default function App() {
   const [toast, setToast] = useState<ToastNotice | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
-  const [viewMode, setViewMode] = useState<ViewMode>('all');
+  const [viewMode, setViewMode] = useState<ViewMode>('single');
   const [activePage, setActivePage] = useState(1);
   const [copiedAll, setCopiedAll] = useState(false);
   const [copiedPageNum, setCopiedPageNum] = useState<number | null>(null);
   const [isWorkspaceDragging, setIsWorkspaceDragging] = useState(false);
   const [activeRawPdfBlob, setActiveRawPdfBlob] = useState<Blob | null>(null);
   const [onlyPriced, setOnlyPriced] = useState(true);
+
   const [markupPercent, setMarkupPercent] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('matnnegar_markup_percent');
@@ -88,6 +103,7 @@ export default function App() {
       return 0;
     }
   });
+
   const [roundingStep, setRoundingStep] = useState<RoundingStep>(() => {
     try {
       const saved = localStorage.getItem('matnnegar_rounding_step');
@@ -116,21 +132,25 @@ export default function App() {
     }
   }, [roundingStep]);
 
+  const documentsRef = useRef<ExtractedDocument[]>([]);
+  const bootUpgradeCancelledRef = useRef(false);
   const multiFileInputRef = useRef<HTMLInputElement>(null);
   const replaceFileInputRef = useRef<HTMLInputElement>(null);
   const replaceTargetDocIdRef = useRef<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const copyAllTimerRef = useRef<number | null>(null);
   const copyPageTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const shouldScrollToMatchRef = useRef(false);
-  const skipObserverRef = useRef(false);
-  const skipObserverTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
 
   const showToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
 
   // Load saved monthly PDF library from IndexedDB on boot and silently upgrade outdated extractions
@@ -138,10 +158,10 @@ export default function App() {
     let active = true;
     void loadSavedDocuments().then((saved) => {
       if (!active) return;
-      if (saved.length > 0) {
+      if (saved.length > 0 && documentsRef.current.length === 0) {
+        documentsRef.current = saved;
         setDocuments(saved);
         setSelectedDocId(saved.length === 1 ? saved[0].id : 'all');
-        setWorkspaceTab('search');
         setPhase({ status: 'ready' });
       }
       setHydrated(true);
@@ -153,24 +173,26 @@ export default function App() {
 
       void (async () => {
         for (const oldDoc of outdated) {
-          if (!active) break;
+          if (!active || bootUpgradeCancelledRef.current) break;
           try {
             const rawBlob = await loadRawPdfFromDb(oldDoc.id);
-            if (!active || !rawBlob) continue;
+            if (!active || bootUpgradeCancelledRef.current || !rawBlob) continue;
             const upgraded = await extractPdfDocument(rawBlob, {
               id: oldDoc.id,
               fileName: oldDoc.fileName,
             });
-            if (!active) break;
+            if (!active || bootUpgradeCancelledRef.current) break;
             const refreshed: ExtractedDocument = {
               ...upgraded,
               updatedAt: oldDoc.updatedAt,
             };
             await saveDocumentToDb(refreshed);
-            if (!active) break;
-            setDocuments((prev) =>
-              prev.map((d) => (d.id === oldDoc.id ? refreshed : d))
-            );
+            if (!active || bootUpgradeCancelledRef.current) break;
+            setDocuments((prev) => {
+              const next = prev.map((d) => (d.id === oldDoc.id ? refreshed : d));
+              documentsRef.current = next;
+              return next;
+            });
           } catch {
             // Skip encrypted or unreadable cached blobs without interrupting the user
           }
@@ -188,19 +210,20 @@ export default function App() {
       if (copyAllTimerRef.current) window.clearTimeout(copyAllTimerRef.current);
       if (copyPageTimerRef.current) window.clearTimeout(copyPageTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      if (skipObserverTimerRef.current) window.clearTimeout(skipObserverTimerRef.current);
     };
   }, []);
 
   const processFiles = useCallback(
     async (fileList: File[], options?: { replaceDocId?: string; password?: string }) => {
+      bootUpgradeCancelledRef.current = true;
+
       const pdfFiles = fileList.filter(
         (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
       );
 
       if (pdfFiles.length === 0) {
         const msg = 'لطفاً فقط فایل با پسوند PDF انتخاب کنید.';
-        if (documents.length === 0) {
+        if (documentsRef.current.length === 0) {
           setUploadError(msg);
           setPhase({ status: 'idle' });
         } else {
@@ -218,9 +241,14 @@ export default function App() {
       let updatedCount = 0;
       let addedCount = 0;
       let lastProcessedDoc: ExtractedDocument | null = null;
+      const failedNames: string[] = [];
+      let firstLocked: {
+        file: File;
+        wrongPassword: boolean;
+        replaceDocId?: string;
+      } | null = null;
 
-      // Clone current snapshot so sequential replacements stay accurate
-      const workingDocs = [...documents];
+      const workingDocs = [...documentsRef.current];
 
       for (let i = 0; i < pdfFiles.length; i++) {
         const file = pdfFiles[i];
@@ -247,7 +275,9 @@ export default function App() {
 
         try {
           const doc = await extractPdfDocument(file, {
-            id: targetExisting?.id,
+            id:
+              targetExisting?.id ??
+              `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 9)}`,
             password: i === 0 ? options?.password : undefined,
             signal: controller.signal,
             onProgress: (currentPage, totalPages) => {
@@ -284,29 +314,42 @@ export default function App() {
             return;
           }
           if (err instanceof PdfPasswordError) {
-            setDocuments([...workingDocs]);
-            setPhase({
-              status: 'password',
-              file,
-              wrongPassword: err.wrongPassword,
-              replaceDocId: targetExisting?.id,
-            });
-            return;
+            if (!firstLocked) {
+              firstLocked = {
+                file,
+                wrongPassword: err.wrongPassword,
+                replaceDocId: targetExisting?.id,
+              };
+            }
+            continue;
           }
-          showToast(
-            `خطا در خواندن فایل ${file.name}. ممکن است آسیب‌دیده باشد.`,
-            'error'
-          );
+          console.error('PDF extraction failed for file:', file.name, err);
+          failedNames.push(file.name);
         }
       }
 
       if (controller.signal.aborted) return;
 
       workingDocs.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      documentsRef.current = workingDocs;
       setDocuments(workingDocs);
 
+      if (firstLocked) {
+        setPhase({
+          status: 'password',
+          file: firstLocked.file,
+          wrongPassword: firstLocked.wrongPassword,
+          replaceDocId: firstLocked.replaceDocId,
+        });
+        return;
+      }
+
       if (workingDocs.length === 0) {
-        setUploadError('خطا در خواندن فایل PDF. لطفاً دوباره تلاش کنید.');
+        const msg =
+          failedNames.length === 1
+            ? `خطا در خواندن فایل «${failedNames[0]}». مطمئن شوید فایل سالم و بدون رمز است.`
+            : `خطا در خواندن فایل‌های انتخاب‌شده (${toPersianDigits(failedNames.length)} فایل). مطمئن شوید فایل‌ها PDF سالم هستند.`;
+        setUploadError(msg);
         setPhase({ status: 'idle' });
         return;
       }
@@ -316,35 +359,44 @@ export default function App() {
       setCopiedPageNum(null);
       setActivePage(1);
 
-      if (options?.replaceDocId && lastProcessedDoc) {
-        setSelectedDocId(lastProcessedDoc.id);
+      if (failedNames.length > 0 && addedCount === 0 && updatedCount === 0) {
+        showToast(
+          failedNames.length === 1
+            ? `فایل «${failedNames[0]}» خوانده نشد.`
+            : `${toPersianDigits(failedNames.length)} فایل خوانده نشد.`,
+          'error'
+        );
+      } else if (options?.replaceDocId && lastProcessedDoc) {
         showToast(`فایل «${lastProcessedDoc.baseName}» به‌روزرسانی شد.`);
-      } else if (workingDocs.length === 1 && lastProcessedDoc) {
-        setSelectedDocId(lastProcessedDoc.id);
-        setWorkspaceTab('search');
       } else if (addedCount > 0 || updatedCount > 0) {
-        setSelectedDocId('all');
-        setWorkspaceTab('search');
+        setSelectedDocId(workingDocs.length === 1 && lastProcessedDoc ? lastProcessedDoc.id : 'all');
+        const failSuffix =
+          failedNames.length > 0
+            ? ` (${toPersianDigits(failedNames.length)} فایل ناموفق)`
+            : '';
         if (updatedCount > 0 && addedCount === 0) {
           showToast(
             updatedCount === 1 && lastProcessedDoc
-              ? `فایل «${lastProcessedDoc.baseName}» به‌روزرسانی شد.`
-              : `${toPersianDigits(updatedCount)} فایل به‌روزرسانی شد.`
+              ? `فایل «${lastProcessedDoc.baseName}» به‌روزرسانی شد.${failSuffix}`
+              : `${toPersianDigits(updatedCount)} فایل به‌روزرسانی شد.${failSuffix}`,
+            failedNames.length > 0 ? 'error' : 'success'
           );
         } else if (addedCount > 0 && updatedCount === 0) {
           showToast(
             addedCount === 1 && lastProcessedDoc
-              ? `فایل «${lastProcessedDoc.baseName}» به کتابخانه اضافه شد.`
-              : `${toPersianDigits(addedCount)} فایل PDF اضافه شد.`
+              ? `فایل «${lastProcessedDoc.baseName}» اضافه شد.${failSuffix}`
+              : `${toPersianDigits(addedCount)} فایل PDF اضافه شد.${failSuffix}`,
+            failedNames.length > 0 ? 'error' : 'success'
           );
         } else {
           showToast(
-            `${toPersianDigits(addedCount)} فایل اضافه و ${toPersianDigits(updatedCount)} فایل به‌روزرسانی شد.`
+            `${toPersianDigits(addedCount)} فایل اضافه و ${toPersianDigits(updatedCount)} فایل به‌روزرسانی شد.${failSuffix}`,
+            failedNames.length > 0 ? 'error' : 'success'
           );
         }
       }
     },
-    [documents, showToast]
+    [showToast]
   );
 
   const handleMultiFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -377,17 +429,17 @@ export default function App() {
   const handleDeleteDoc = (docId: string) => {
     const target = documents.find((d) => d.id === docId);
     const remaining = documents.filter((d) => d.id !== docId);
+    documentsRef.current = remaining;
     setDocuments(remaining);
     void deleteDocumentFromDb(docId);
 
     if (remaining.length === 0) {
       setSelectedDocId('all');
-      setWorkspaceTab('search');
       setSearchQuery('');
+      setShowAllRows(false);
       setPhase({ status: 'idle' });
     } else if (selectedDocId === docId) {
       setSelectedDocId(remaining.length === 1 ? remaining[0].id : 'all');
-      setWorkspaceTab('search');
       setActivePage(1);
     }
 
@@ -397,21 +449,20 @@ export default function App() {
   };
 
   const handleResetHome = () => {
-    if (documents.length > 0) {
-      setSelectedDocId('all');
-      setWorkspaceTab('search');
+    setActiveSection('search');
+    setMenuOpen(false);
+    setUploadError(null);
+    if (documentsRef.current.length > 0) {
       setPhase({ status: 'ready' });
     } else {
-      abortControllerRef.current?.abort();
       setPhase({ status: 'idle' });
-      setUploadError(null);
-      setSearchQuery('');
     }
+    window.setTimeout(() => searchInputRef.current?.focus(), 60);
   };
 
   const activeDoc = useMemo(() => {
-    if (selectedDocId === 'all') return null;
-    return documents.find((d) => d.id === selectedDocId) ?? null;
+    if (selectedDocId === 'all') return documents[0] ?? null;
+    return documents.find((d) => d.id === selectedDocId) ?? documents[0] ?? null;
   }, [documents, selectedDocId]);
 
   useEffect(() => {
@@ -428,38 +479,32 @@ export default function App() {
     };
   }, [activeDoc]);
 
-  const searchedDocs = useMemo(() => {
-    if (activeDoc) return [activeDoc];
-    return documents;
-  }, [activeDoc, documents]);
-
   const frequentKeywords = useMemo(() => {
-    if (workspaceTab !== 'search') return [];
-    return extractFrequentKeywords(searchedDocs, 10);
-  }, [workspaceTab, searchedDocs]);
+    if (activeSection !== 'search' || documents.length === 0) return [];
+    return extractFrequentKeywords(documents, 8);
+  }, [activeSection, documents]);
 
-  // Cross-file line results (shows search matches, or all detected rows when empty)
   const crossFileResults = useMemo(() => {
-    if (workspaceTab !== 'search') return [];
     if (searchQuery.trim().length === 0) return [];
-    return searchAcrossDocuments(searchedDocs, searchQuery, {
+    return searchAcrossDocuments(documents, searchQuery, {
       onlyPriced,
       maxResults: 400,
     });
-  }, [workspaceTab, searchedDocs, searchQuery, onlyPriced]);
+  }, [documents, searchQuery, onlyPriced]);
 
   const initialRows = useMemo(() => {
-    if (workspaceTab !== 'search') {
+    if (documents.length === 0) {
       return { items: [], totalFound: 0, totalPriced: 0 };
     }
-    return listPricedLines(searchedDocs, {
+    return listPricedLines(documents, {
       onlyPriced,
       maxResults: 400,
     });
-  }, [workspaceTab, searchedDocs, onlyPriced]);
+  }, [documents, onlyPriced]);
 
-  const displayedSearchResults =
-    searchQuery.trim().length > 0 ? crossFileResults : initialRows.items;
+  const hasQuery = searchQuery.trim().length > 0;
+  const shouldShowTable = documents.length > 0 && (hasQuery || showAllRows);
+  const displayedSearchResults = hasQuery ? crossFileResults : initialRows.items;
 
   const handleQuickKeywordClick = (word: string) => {
     setSearchQuery((prev) => {
@@ -471,131 +516,25 @@ export default function App() {
     });
   };
 
-  // Exact in-page matches (used for Pages view highlighting + prev/next jumping)
+  // In-page matches for Pages view
   const pageSearchResults = useMemo(() => {
-    if (!activeDoc || activeDoc.isScanned || workspaceTab !== 'pages') {
+    if (!activeDoc || activeDoc.isScanned || activeSection !== 'pages') {
       return { normalizedQuery: '', matches: [], matchesByPage: new Map() };
     }
     return findMatchesInPages(activeDoc.pages, searchQuery);
-  }, [activeDoc, workspaceTab, searchQuery]);
+  }, [activeDoc, activeSection, searchQuery]);
 
   const totalMatches = pageSearchResults.matches.length;
   const safeActiveMatchIndex =
     totalMatches > 0 ? Math.min(activeMatchIndex, totalMatches - 1) : -1;
 
-  // Scroll to active match inside page view
-  useEffect(() => {
-    if (workspaceTab !== 'pages') return;
-    if (!shouldScrollToMatchRef.current) return;
-    if (safeActiveMatchIndex < 0) return;
-
-    const targetMatch = pageSearchResults.matches[safeActiveMatchIndex];
-    if (!targetMatch) return;
-
-    shouldScrollToMatchRef.current = false;
-
-    const scrollToMark = () => {
-      const el = document.querySelector(
-        `mark[data-match-index="${safeActiveMatchIndex}"]`
-      );
-      if (el instanceof HTMLElement) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    };
-
-    if (viewMode === 'single' && activePage !== targetMatch.pageNumber) {
-      setActivePage(targetMatch.pageNumber);
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(scrollToMark);
-      });
-    } else {
-      setActivePage(targetMatch.pageNumber);
-      window.requestAnimationFrame(scrollToMark);
-    }
-  }, [workspaceTab, safeActiveMatchIndex, pageSearchResults.matches, viewMode, activePage]);
-
-  const handleSearchChange = (q: string) => {
-    setSearchQuery(q);
-    setActiveMatchIndex(0);
-    if (workspaceTab === 'pages' && q.trim().length > 0) {
-      shouldScrollToMatchRef.current = true;
-    }
-  };
-
-  const handleNextMatch = () => {
-    if (totalMatches === 0) return;
-    shouldScrollToMatchRef.current = true;
-    setActiveMatchIndex((prev) => (prev + 1) % totalMatches);
-  };
-
-  const handlePrevMatch = () => {
-    if (totalMatches === 0) return;
-    shouldScrollToMatchRef.current = true;
-    setActiveMatchIndex((prev) => (prev - 1 + totalMatches) % totalMatches);
-  };
-
-  const handleSelectPage = (pageNumber: number) => {
-    setActivePage(pageNumber);
-    if (viewMode === 'all') {
-      skipObserverRef.current = true;
-      if (skipObserverTimerRef.current) {
-        window.clearTimeout(skipObserverTimerRef.current);
-      }
-      skipObserverTimerRef.current = window.setTimeout(() => {
-        skipObserverRef.current = false;
-      }, 700);
-
-      const el = document.getElementById(`page-${pageNumber}`);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
   const handleOpenResultPage = (docId: string, pageNumber: number) => {
     setSelectedDocId(docId);
-    setWorkspaceTab('pages');
+    setActiveSection('pages');
     setActivePage(pageNumber);
     setViewMode('single');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
-
-  // Track visible page in sidebar while scrolling in all-pages mode
-  useEffect(() => {
-    if (!activeDoc || activeDoc.isScanned || workspaceTab !== 'pages' || viewMode !== 'all') {
-      return;
-    }
-
-    const elements = Array.from(
-      document.querySelectorAll<HTMLElement>('article[data-page-number]')
-    );
-    if (elements.length === 0) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (skipObserverRef.current) return;
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-
-        if (visible.length > 0) {
-          const num = Number(visible[0].target.getAttribute('data-page-number'));
-          if (!Number.isNaN(num)) {
-            setActivePage(num);
-          }
-        }
-      },
-      {
-        rootMargin: '-172px 0px -55% 0px',
-        threshold: 0.01,
-      }
-    );
-
-    elements.forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
-  }, [activeDoc, workspaceTab, viewMode]);
 
   const handleCopyAll = async () => {
     if (!activeDoc) return;
@@ -625,12 +564,12 @@ export default function App() {
 
   const handleDownloadTxt = () => {
     const pricing = { markupPercent, roundingStep };
-    if (workspaceTab === 'search' && hasQuery && crossFileResults.length > 0) {
+    if (hasQuery && crossFileResults.length > 0) {
       downloadSearchResultsTxt(crossFileResults, searchQuery, pricing);
       return;
     }
-    if (activeDoc) {
-      downloadTextFile(activeDoc.fullText, activeDoc.baseName);
+    if (documents.length === 1) {
+      downloadTextFile(documents[0].fullText, documents[0].baseName);
       return;
     }
     if (documents.length > 0) {
@@ -640,16 +579,12 @@ export default function App() {
 
   const handleDownloadCsv = () => {
     const pricing = { markupPercent, roundingStep };
-    if (workspaceTab === 'search' && hasQuery && crossFileResults.length > 0) {
+    if (hasQuery && crossFileResults.length > 0) {
       downloadSearchResultsCsv(crossFileResults, searchQuery, pricing);
       return;
     }
-    if (activeDoc) {
-      downloadDocumentsCsv([activeDoc], activeDoc.baseName, pricing);
-      return;
-    }
     if (documents.length > 0) {
-      downloadDocumentsCsv(documents, 'لیست-محصولات-و-قیمت-ها', pricing);
+      downloadDocumentsCsv(documents, 'یدک-مارکت-لیست-قیمت', pricing);
     }
   };
 
@@ -663,23 +598,20 @@ export default function App() {
     downloadTextFile(doc.fullText, doc.baseName);
   };
 
-  // Workspace-level drag & drop for adding/updating PDFs effortlessly
+  // Global drag & drop anywhere in the app
   const handleWorkspaceDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (phase.status === 'idle') return;
     if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     if (!isWorkspaceDragging) setIsWorkspaceDragging(true);
   };
 
   const handleWorkspaceDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    if (phase.status === 'idle') return;
     if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
       setIsWorkspaceDragging(false);
     }
   };
 
   const handleWorkspaceDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (phase.status === 'idle') return;
     e.preventDefault();
     setIsWorkspaceDragging(false);
     const files = Array.from(e.dataTransfer.files ?? []);
@@ -697,11 +629,11 @@ export default function App() {
     return activeDoc.pages;
   }, [activeDoc, viewMode, activePage]);
 
-  const hasQuery = searchQuery.trim().length > 0;
+  const canExport = documents.some((d) => !d.isScanned);
 
   return (
     <div
-      className="min-h-screen bg-[#F5F6F8] text-slate-900 flex flex-col relative"
+      className="min-h-screen bg-[#1D4ED8] text-[#0F2A5F] flex flex-col relative"
       onDragOver={handleWorkspaceDragOver}
       onDragLeave={handleWorkspaceDragLeave}
       onDrop={handleWorkspaceDrop}
@@ -727,35 +659,53 @@ export default function App() {
       {isWorkspaceDragging && (
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-50 bg-blue-950/25 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none"
+          className="fixed inset-0 z-50 bg-[#0F2A5F]/45 flex items-center justify-center p-6 pointer-events-none"
         >
-          <div className="bg-white rounded-2xl border-2 border-dashed border-blue-600 px-10 py-8 text-center shadow-lg">
-            <Upload className="w-8 h-8 text-blue-700 mx-auto mb-3" />
-            <p className="text-base font-semibold text-slate-900">
-              فایل‌های PDF را رها کنید تا اضافه یا به‌روزرسانی شوند
+          <div className="bg-white rounded-2xl border-2 border-dashed border-[#1D4ED8] px-10 py-8 text-center">
+            <Upload className="w-8 h-8 text-[#1D4ED8] mx-auto mb-3" />
+            <p className="text-base font-semibold text-[#0F2A5F]">
+              فایل‌های PDF را اینجا رها کنید
             </p>
           </div>
         </div>
       )}
 
       <Header
-        showNewUpload={phase.status === 'ready'}
-        onSelectNewFile={triggerAddFiles}
+        onOpenMenu={() => setMenuOpen(true)}
         onResetHome={handleResetHome}
+      />
+
+      <MenuDrawer
+        isOpen={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        activeSection={activeSection}
+        onNavigate={(section) => {
+          setActiveSection(section);
+          if (section === 'pages' && documents.length > 0 && !activeDoc) {
+            setSelectedDocId(documents[0].id);
+            setActivePage(1);
+          }
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        documentCount={documents.length}
+        markupPercent={markupPercent}
+        canExport={canExport}
+        onDownloadCsv={handleDownloadCsv}
+        onDownloadTxt={handleDownloadTxt}
       />
 
       {toast && (
         <div className="fixed bottom-5 start-1/2 -translate-x-1/2 z-40 max-w-md w-[calc(100%-2rem)]">
           <div
             role="status"
-            className={`rounded-xl px-4 py-3 shadow-lg border flex items-center gap-2.5 text-sm font-medium ${
+            className={`rounded-xl px-4 py-3 border flex items-center gap-2.5 text-sm font-medium ${
               toast.tone === 'success'
-                ? 'bg-slate-900 text-white border-slate-800'
+                ? 'bg-[#0F2A5F] text-white border-[#0F2A5F]'
                 : 'bg-red-50 text-red-900 border-red-200'
             }`}
           >
             {toast.tone === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+              <CheckCircle2 className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
             ) : (
               <AlertCircle className="w-4 h-4 text-red-600 shrink-0" aria-hidden="true" />
             )}
@@ -764,14 +714,8 @@ export default function App() {
         </div>
       )}
 
-      <div className="flex-1">
-        {!hydrated ? null : phase.status === 'idle' ? (
-          <UploadDropzone
-            onFilesSelected={(files) => void processFiles(files)}
-            errorMessage={uploadError}
-            onDismissError={() => setUploadError(null)}
-          />
-        ) : phase.status === 'extracting' ? (
+      <div className="flex-1 flex flex-col">
+        {!hydrated ? null : phase.status === 'extracting' ? (
           <ExtractingState
             fileName={phase.fileName}
             fileIndex={phase.fileIndex}
@@ -793,164 +737,330 @@ export default function App() {
               if (documents.length > 0) {
                 setPhase({ status: 'ready' });
               } else {
-                handleResetHome();
+                setPhase({ status: 'idle' });
               }
             }}
           />
-        ) : (
-          <>
-            <SearchToolbar
-              documents={documents}
-              activeDoc={activeDoc}
-              workspaceTab={activeDoc ? workspaceTab : 'search'}
-              onWorkspaceTabChange={(tab) => {
-                setWorkspaceTab(tab);
-                if (tab === 'pages' && activeDoc) {
-                  setActivePage(1);
-                }
-              }}
-              searchQuery={searchQuery}
-              onSearchChange={handleSearchChange}
-              crossFileResultCount={crossFileResults.length}
-              totalMatches={totalMatches}
-              activeMatchIndex={safeActiveMatchIndex}
-              onPrevMatch={handlePrevMatch}
-              onNextMatch={handleNextMatch}
-              viewMode={viewMode}
-              onViewModeChange={(mode) => {
-                setViewMode(mode);
-                if (mode === 'single') {
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }
-              }}
-              copiedAll={copiedAll}
-              onCopyAll={() => void handleCopyAll()}
-              onDownloadTxt={handleDownloadTxt}
-              onDownloadCsv={handleDownloadCsv}
-              hasOriginalPdf={Boolean(activeRawPdfBlob)}
-              onDownloadOriginalPdf={handleDownloadOriginalPdf}
-            />
+        ) : activeSection === 'profit' ? (
+          <ProfitPanel
+            markupPercent={markupPercent}
+            onMarkupChange={setMarkupPercent}
+            roundingStep={roundingStep}
+            onRoundingChange={setRoundingStep}
+            onBackToSearch={() => setActiveSection('search')}
+          />
+        ) : activeSection === 'files' ? (
+          <FilesPanel
+            documents={documents}
+            onFilesSelected={(files) => void processFiles(files)}
+            onSelectFilesClick={triggerAddFiles}
+            onReplaceDoc={triggerReplaceDoc}
+            onDeleteDoc={handleDeleteDoc}
+            onDownloadDocTxt={handleDownloadDocTxt}
+            onOpenDocPages={(docId) => {
+              setSelectedDocId(docId);
+              setActivePage(1);
+              setViewMode('single');
+              setActiveSection('pages');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onBackToSearch={() => setActiveSection('search')}
+          />
+        ) : activeSection === 'pages' && activeDoc ? (
+          <main className="max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+            {/* Compact flat Pages header bar */}
+            <div className="bg-white rounded-2xl border border-[#DBEAFE] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('search')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>سرچ</span>
+                </button>
 
-            <main className="max-w-[1360px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
-              <div className="flex flex-col lg:flex-row lg:items-start gap-6">
-                <LibrarySidebar
-                  documents={documents}
-                  selectedDocId={selectedDocId}
-                  workspaceTab={activeDoc ? workspaceTab : 'search'}
-                  onSelectAllDocs={() => {
-                    setSelectedDocId('all');
-                    setWorkspaceTab('search');
-                  }}
-                  onSelectDoc={(docId) => {
-                    setSelectedDocId(docId);
+                <select
+                  value={activeDoc.id}
+                  onChange={(e) => {
+                    setSelectedDocId(e.target.value);
                     setActivePage(1);
                   }}
-                  onAddFilesClick={triggerAddFiles}
-                  onDownloadDoc={handleDownloadDocTxt}
-                  onReplaceDoc={triggerReplaceDoc}
-                  onDeleteDoc={handleDeleteDoc}
-                  activeDocPages={activeDoc?.pages ?? []}
-                  activePage={activePage}
-                  matchesByPage={pageSearchResults.matchesByPage}
-                  hasQuery={hasQuery}
-                  onSelectPage={handleSelectPage}
-                />
-
-                <section
-                  aria-label="نتایج و متن استخراج‌شده"
-                  className="flex-1 min-w-0 space-y-5"
+                  aria-label="انتخاب فایل PDF"
+                  dir={getTextDirection(activeDoc.fileName)}
+                  className="text-sm font-semibold text-[#0F2A5F] bg-[#F4F7FC] border border-[#DBEAFE] rounded-lg px-2.5 py-1.5 max-w-[220px] sm:max-w-[300px] truncate cursor-pointer focus:outline-none focus:border-[#1D4ED8]"
                 >
-                  {!(activeDoc && activeDoc.isScanned) && (
-                    <MarkupBar
-                      markupPercent={markupPercent}
-                      onMarkupChange={setMarkupPercent}
-                      roundingStep={roundingStep}
-                      onRoundingChange={setRoundingStep}
-                    />
-                  )}
-
-                  {activeDoc && activeDoc.isScanned ? (
-                    <ScannedNotice
-                      doc={activeDoc}
-                      onSelectNewFile={() => triggerReplaceDoc(activeDoc.id)}
-                    />
-                  ) : !activeDoc || workspaceTab === 'search' ? (
-                    <CrossFileResults
-                      query={searchQuery}
-                      results={displayedSearchResults}
-                      totalRowsCount={
-                        searchQuery.trim().length > 0
-                          ? crossFileResults.length
-                          : initialRows.totalFound
-                      }
-                      totalPricedCount={initialRows.totalPriced}
-                      onlyPriced={onlyPriced}
-                      onOnlyPricedChange={setOnlyPriced}
-                      frequentKeywords={frequentKeywords}
-                      onQuickKeywordClick={handleQuickKeywordClick}
-                      searchedDocs={searchedDocs}
-                      markupPercent={markupPercent}
-                      roundingStep={roundingStep}
-                      onOpenResultPage={handleOpenResultPage}
-                    />
-                  ) : (
-                    <>
-                      {displayedPages.map((page) => (
-                        <PageCard
-                          key={page.pageNumber}
-                          page={page}
-                          totalPages={activeDoc.pageCount}
-                          pageMatches={
-                            pageSearchResults.matchesByPage.get(page.pageNumber) ?? []
-                          }
-                          activeMatchGlobalIndex={safeActiveMatchIndex}
-                          markupPercent={markupPercent}
-                          roundingStep={roundingStep}
-                          isCopied={copiedPageNum === page.pageNumber}
-                          onCopyPage={(p) => void handleCopyPage(p)}
-                        />
-                      ))}
-
-                      {viewMode === 'single' && activeDoc.pageCount > 1 && (
-                        <div className="flex items-center justify-between gap-4 pt-2 pb-6">
-                          <button
-                            type="button"
-                            onClick={() => handleSelectPage(Math.max(1, activePage - 1))}
-                            disabled={activePage <= 1}
-                            className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-800 rounded-lg transition-colors min-h-[42px] cursor-pointer"
-                          >
-                            <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>صفحه قبلی</span>
-                          </button>
-
-                          <span className="text-sm text-slate-600 tabular-nums whitespace-nowrap">
-                            صفحه {toPersianDigits(activePage)} از{' '}
-                            {toPersianDigits(activeDoc.pageCount)}
-                          </span>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSelectPage(
-                                Math.min(activeDoc.pageCount, activePage + 1)
-                              )
-                            }
-                            disabled={activePage >= activeDoc.pageCount}
-                            className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-800 rounded-lg transition-colors min-h-[42px] cursor-pointer"
-                          >
-                            <span>صفحه بعدی</span>
-                            <ChevronLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </section>
+                  {documents.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.fileName}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </main>
-          </>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex items-center gap-0.5 p-0.5 bg-[#EFF6FF] border border-[#DBEAFE] rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('single')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                      viewMode === 'single'
+                        ? 'bg-[#1D4ED8] text-white'
+                        : 'text-[#3B61A8] hover:text-[#1D4ED8]'
+                    }`}
+                  >
+                    تک‌صفحه
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('all')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                      viewMode === 'all'
+                        ? 'bg-[#1D4ED8] text-white'
+                        : 'text-[#3B61A8] hover:text-[#1D4ED8]'
+                    }`}
+                  >
+                    همه صفحات
+                  </button>
+                </div>
+
+                {!activeDoc.isScanned && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAll()}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                      copiedAll
+                        ? 'bg-[#EFF6FF] border-[#1D4ED8] text-[#1D4ED8]'
+                        : 'bg-white border-[#DBEAFE] text-[#0F2A5F] hover:bg-[#EFF6FF]'
+                    }`}
+                  >
+                    {copiedAll ? (
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>{copiedAll ? 'کپی شد' : 'کپی کل'}</span>
+                  </button>
+                )}
+
+                {activeRawPdfBlob && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadOriginalPdf}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-[#DBEAFE] text-[#0F2A5F] hover:bg-[#EFF6FF] rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>PDF</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {activeDoc.isScanned ? (
+              <ScannedNotice
+                doc={activeDoc}
+                onSelectNewFile={() => triggerReplaceDoc(activeDoc.id)}
+              />
+            ) : (
+              <>
+                {displayedPages.map((page) => (
+                  <PageCard
+                    key={page.pageNumber}
+                    page={page}
+                    totalPages={activeDoc.pageCount}
+                    pageMatches={pageSearchResults.matchesByPage.get(page.pageNumber) ?? []}
+                    activeMatchGlobalIndex={safeActiveMatchIndex}
+                    markupPercent={markupPercent}
+                    roundingStep={roundingStep}
+                    isCopied={copiedPageNum === page.pageNumber}
+                    onCopyPage={(p) => void handleCopyPage(p)}
+                  />
+                ))}
+
+                {viewMode === 'single' && activeDoc.pageCount > 1 && (
+                  <div className="flex items-center justify-between gap-4 pt-1 pb-4">
+                    <button
+                      type="button"
+                      onClick={() => setActivePage((p) => Math.max(1, p - 1))}
+                      disabled={activePage <= 1}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white border border-[#DBEAFE] hover:bg-[#EFF6FF] disabled:opacity-40 disabled:cursor-not-allowed text-[#0F2A5F] rounded-xl transition-colors cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>صفحه قبلی</span>
+                    </button>
+
+                    <span className="text-sm text-white tabular-nums whitespace-nowrap">
+                      صفحه {toPersianDigits(activePage)} از{' '}
+                      {toPersianDigits(activeDoc.pageCount)}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActivePage((p) => Math.min(activeDoc.pageCount, p + 1))
+                      }
+                      disabled={activePage >= activeDoc.pageCount}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-white border border-[#DBEAFE] hover:bg-[#EFF6FF] disabled:opacity-40 disabled:cursor-not-allowed text-[#0F2A5F] rounded-xl transition-colors cursor-pointer"
+                    >
+                      <span>صفحه بعدی</span>
+                      <ChevronLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </main>
+        ) : (
+          /* HOME SCREEN: ONLY SEARCH + YADAK MARKET FLAT BLUE-WHITE LOGO */
+          <main
+            className={`w-full mx-auto px-4 sm:px-6 transition-all ${
+              shouldShowTable
+                ? 'max-w-5xl pt-7 sm:pt-9 pb-14'
+                : 'max-w-2xl flex-1 flex flex-col justify-center pb-24 pt-10'
+            }`}
+          >
+            {/* Brand Logo */}
+            <div className={`text-center ${shouldShowTable ? 'mb-5' : 'mb-8'}`}>
+              <YadakLogo
+                size={shouldShowTable ? 'md' : 'lg'}
+                showTagline={!shouldShowTable}
+                variant="inverted"
+                layout={shouldShowTable ? 'inline' : 'stacked'}
+              />
+            </div>
+
+            {uploadError && (
+              <div
+                role="alert"
+                className="mb-4 bg-white border border-red-200 rounded-xl px-4 py-3 flex items-start justify-between gap-3 text-red-900"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+                  <p className="text-sm leading-relaxed">{uploadError}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUploadError(null)}
+                  className="text-xs font-medium text-red-700 hover:text-red-900 whitespace-nowrap shrink-0 px-2 py-1 rounded hover:bg-red-50 cursor-pointer"
+                >
+                  بستن
+                </button>
+              </div>
+            )}
+
+            {/* Main Search Input */}
+            <div className="relative">
+              <Search
+                className="w-5 h-5 text-[#1D4ED8] pointer-events-none absolute start-4 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setActiveMatchIndex(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && hasQuery) {
+                    e.preventDefault();
+                    setSearchQuery('');
+                  }
+                }}
+                placeholder={
+                  documents.length > 0
+                    ? 'نام کالا را بنویسید (کلمه‌به‌کلمه)...'
+                    : 'ابتدا فایل PDF را اضافه کنید یا اینجا بکشید...'
+                }
+                aria-label="جست‌وجوی کالا و قیمت"
+                className="w-full ps-12 pe-12 py-4 text-base bg-white border-2 border-white focus:border-blue-200 rounded-2xl text-[#0F2A5F] placeholder:text-[#64748B] focus:outline-none transition-colors"
+              />
+              {hasQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label="پاک کردن جست‌وجو"
+                  className="absolute end-3 top-1/2 -translate-y-1/2 p-1.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-lg transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {/* Minimal helper row beneath search */}
+            {documents.length === 0 ? (
+              <div className="mt-5 flex justify-center">
+                <button
+                  type="button"
+                  onClick={triggerAddFiles}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#1D4ED8] bg-white hover:bg-blue-50 rounded-xl transition-colors cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>افزودن فایل PDF</span>
+                </button>
+              </div>
+            ) : (
+              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-blue-100">
+                <button
+                  type="button"
+                  onClick={() => setShowAllRows((prev) => !prev)}
+                  className="hover:text-white underline underline-offset-4 decoration-blue-200 transition-colors cursor-pointer"
+                >
+                  {shouldShowTable && !hasQuery ? 'بستن جدول' : 'نمایش همه قیمت‌ها'}
+                </button>
+                <span aria-hidden="true" className="text-blue-300/70">·</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('files')}
+                  className="hover:text-white tabular-nums transition-colors cursor-pointer"
+                >
+                  {toPersianDigits(documents.length)} فایل
+                </button>
+                {markupPercent !== 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-blue-300/70">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('profit')}
+                      className="font-semibold text-white tabular-nums cursor-pointer"
+                    >
+                      سود {markupPercent > 0 ? '+' : ''}
+                      {toPersianDigits(markupPercent)}٪
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Results Table (only when user searches or toggles "نمایش همه قیمت‌ها") */}
+            {shouldShowTable && (
+              <div className="mt-6">
+                <CrossFileResults
+                  query={searchQuery}
+                  results={displayedSearchResults}
+                  totalRowsCount={
+                    hasQuery ? crossFileResults.length : initialRows.totalFound
+                  }
+                  totalPricedCount={initialRows.totalPriced}
+                  onlyPriced={onlyPriced}
+                  onOnlyPricedChange={setOnlyPriced}
+                  frequentKeywords={frequentKeywords}
+                  onQuickKeywordClick={handleQuickKeywordClick}
+                  searchedDocs={documents}
+                  markupPercent={markupPercent}
+                  roundingStep={roundingStep}
+                  onOpenResultPage={handleOpenResultPage}
+                />
+              </div>
+            )}
+          </main>
         )}
       </div>
+
       <OfflineIndicator />
     </div>
   );

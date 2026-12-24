@@ -5,8 +5,12 @@ const DB_VERSION = 2;
 const STORE_NAME = 'documents';
 const RAW_STORE_NAME = 'raw_files';
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+
+  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('INDEXED_DB_UNAVAILABLE'));
       return;
@@ -24,9 +28,30 @@ function openDatabase(): Promise<IDBDatabase> {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('INDEXED_DB_OPEN_FAILED'));
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error ?? new Error('INDEXED_DB_OPEN_FAILED'));
+    };
+
+    request.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('INDEXED_DB_BLOCKED'));
+    };
   });
+
+  return dbPromise;
 }
 
 export async function loadSavedDocuments(): Promise<ExtractedDocument[]> {
@@ -60,7 +85,7 @@ export async function saveDocumentToDb(doc: ExtractedDocument): Promise<void> {
       tx.onerror = () => reject(tx.error ?? new Error('WRITE_FAILED'));
     });
   } catch {
-    // Non-fatal: app keeps working in memory if IndexedDB is blocked
+    // Non-fatal: app keeps working in memory if IndexedDB is blocked or full
   }
 }
 

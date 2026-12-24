@@ -234,11 +234,11 @@ export function PageCard({
     <article
       id={`page-${page.pageNumber}`}
       data-page-number={page.pageNumber}
-      className="bg-white rounded-xl border border-slate-200/90 overflow-hidden scroll-mt-[172px]"
+      className="bg-white rounded-2xl border border-[#DBEAFE] overflow-hidden scroll-mt-[84px]"
     >
-      <div className="px-5 sm:px-7 py-3.5 border-b border-slate-100 flex items-center justify-between gap-4">
+      <div className="px-5 sm:px-7 py-3.5 bg-[#F8FBFF] border-b border-[#DBEAFE] flex items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-sm">
-          <span className="font-semibold text-slate-900 tabular-nums">
+          <span className="font-semibold text-[#0F2A5F] tabular-nums">
             صفحه {toPersianDigits(page.pageNumber)}
           </span>
           <span className="text-slate-400 tabular-nums text-xs">
