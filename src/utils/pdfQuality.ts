@@ -68,7 +68,10 @@ export function assessPdfTextQuality(doc: ExtractedDocument): PdfQualityReport {
   const digitInsidePersianWord =
     asciiSample.match(/(?:[\u0600-\u06FF]{2,}\d[\u0600-\u06FF]{1,}|\d[\u0600-\u06FF]{2,})/g) ?? [];
   const digitWordNoise = digitInsidePersianWord.filter(
-    (tok) => !/^(?:\d+(?:تومان|ریال|عدد|بسته|متر|کیلو|گرم|سانت|میلی|اینچ|ماه|روز|سال|صفحه|وات|ولت))$/.test(tok)
+    (tok) =>
+      !/^(?:\d+(?:تومان|ریال|عدد|بسته|متر|کیلو|گرم|سانت|میلی|میلیمتری|اینچ|ماه|روز|سال|صفحه|وات|ولت|آمپر|دندانه|لیتر|لیتری|دنده|فیش|پین|خار|پژو|سمند|تیپ))$/.test(
+        tok
+      )
   );
   if (digitWordNoise.length >= 3) {
     issuesCount += 2;
@@ -76,7 +79,7 @@ export function assessPdfTextQuality(doc: ExtractedDocument): PdfQualityReport {
 
   // 5. Check impossible doubled-shin / garbled endings common in broken Iranian fonts
   const brokenFontTokens =
-    sample.match(/(?:ششد|فرششا|صضرت|هششماد|ستعلا|اعسق|حخچک|اتمر)/g) ?? [];
+    sample.match(/(?:ششد|فرششا|صضرت|هششماد|(?<!ا)ستعلا(?!م)|اعسق|حخچک|اتمر)/g) ?? [];
   if (brokenFontTokens.length >= 2) {
     issuesCount += 2;
   }

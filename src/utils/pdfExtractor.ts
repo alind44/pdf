@@ -10,6 +10,7 @@ import {
   stripPdfExtension,
   toPersianDigits,
 } from './persian';
+import { repairBrokenPdfToUnicode } from './pdfFontRepair';
 
 function resolveWorkerUrl(): string {
   if (typeof window === 'undefined') return pdfWorkerUrl;
@@ -22,8 +23,8 @@ function resolveWorkerUrl(): string {
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = resolveWorkerUrl();
 
-/** Bump whenever PDF BiDi / spacing reconstruction improves to refresh cached docs */
-export const CURRENT_EXTRACTOR_VERSION = 2;
+/** Bump whenever PDF BiDi / spacing / font-repair reconstruction improves to refresh cached docs */
+export const CURRENT_EXTRACTOR_VERSION = 3;
 
 interface RawTextChunk {
   str: string;
@@ -223,7 +224,8 @@ function joinCellChunks(
     hadSpaceBetween = false;
   }
 
-  return normalizePdfPersianText(text);
+  const normalized = normalizePdfPersianText(text);
+  return isRtlLine ? fixMirroredRtlParens(normalized) : normalized;
 }
 
 function buildLineCells(rawChunks: RawTextChunk[], isRtlLine: boolean): ExtractedLine | null {
@@ -282,7 +284,31 @@ function buildLineCells(rawChunks: RawTextChunk[], isRtlLine: boolean): Extracte
   }
 
   const cells = cellGroups
-    .map((group) => joinCellChunks(group, isRtlLine))
+    .map((group) => {
+      // If a cell contains vertically merged wrapped sub-lines (tagged via streamIndex shift),
+      // read top sub-line first, then middle, then bottom sub-line.
+      const hasVerticalParts = group.some((c) => Math.abs(c.streamIndex) >= 25000);
+      if (!hasVerticalParts) {
+        return joinCellChunks(group, isRtlLine);
+      }
+      const tiers = new Map<number, RawTextChunk[]>();
+      for (const c of group) {
+        const tier = c.streamIndex < -25000 ? -1 : c.streamIndex > 25000 ? 1 : 0;
+        let list = tiers.get(tier);
+        if (!list) {
+          list = [];
+          tiers.set(tier, list);
+        }
+        list.push(c);
+      }
+      return [-1, 0, 1]
+        .filter((t) => tiers.has(t))
+        .map((t) => joinCellChunks(tiers.get(t)!, isRtlLine))
+        .filter((s) => s.length > 0)
+        .join(' ')
+        .replace(/ {2,}/g, ' ')
+        .trim();
+    })
     .filter((c) => c.length > 0);
 
   if (cells.length === 0) return null;
@@ -296,8 +322,193 @@ function buildLineCells(rawChunks: RawTextChunk[], isRtlLine: boolean): Extracte
   };
 }
 
+const TRUNCATED_PRICE_RE = /^[0-9۰-۹٠-٩]{1,3}(?:[,٬][0-9۰-۹٠-٩]{3})*,([0-9۰-۹٠-٩]{0,2})$/;
+const SHORT_DIGITS_RE = /^[0-9۰-۹٠-٩]{1,3}$/;
+
+/**
+ * Repairs mirrored RTL parentheses left reversed by visual-to-logical PDF extraction,
+ * e.g. "بزرگ)چپ(405" -> "بزرگ (چپ) 405" and "گیربکس)قیفی(VISIUN" -> "گیربکس (قیفی) VISIUN".
+ */
+function fixMirroredRtlParens(text: string): string {
+  if (!text.includes(')') || !text.includes('(')) return text;
+  // Swap ")" ... "(" only when ")" appears outside any open "(" group
+  let depth = 0;
+  let hasReversed = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      if (depth === 0) {
+        hasReversed = true;
+        break;
+      }
+      depth--;
+    }
+  }
+  if (!hasReversed) return text;
+
+  const swapped = text.replace(
+    /\)\s*([^()]+?)\s*\(/g,
+    (match, inner: string, offset: number, full: string) => {
+      const before = offset > 0 ? full[offset - 1] : '';
+      const after =
+        offset + match.length < full.length ? full[offset + match.length] : '';
+      const padBefore = before && !/[\s([{\-–—/+]/.test(before) ? ' ' : '';
+      const padAfter = after && !/[\s.,،؛:!?؟)\]}\-–—/+]/.test(after) ? ' ' : '';
+      return `${padBefore}(${inner.trim()})${padAfter}`;
+    }
+  );
+  return swapped.replace(/ {2,}/g, ' ').trim();
+}
+
+/**
+ * Stitches narrow-column comma-formatted prices that wrapped onto two stacked lines,
+ * e.g. "11,600,00" directly above "0" -> "11,600,000", "215,984,9" + "92" -> "215,984,992".
+ * Also centers the stitched chunk's Y coordinate so it aligns with its table row midline.
+ */
+function stitchWrappedPriceChunks(chunks: RawTextChunk[]): RawTextChunk[] {
+  const used = new Set<number>();
+
+  for (let i = 0; i < chunks.length; i++) {
+    if (used.has(i)) continue;
+    const top = chunks[i];
+    if (top.isSpaceOnly) continue;
+
+    const topText = top.str.trim();
+    const match = TRUNCATED_PRICE_RE.exec(topText);
+    if (!match) continue;
+
+    const missingDigits = 3 - match[1].length;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+
+    for (let j = 0; j < chunks.length; j++) {
+      if (i === j || used.has(j)) continue;
+      const bot = chunks[j];
+      if (bot.isSpaceOnly) continue;
+
+      const botText = bot.str.trim();
+      if (botText.length !== missingDigits || !SHORT_DIGITS_RE.test(botText)) continue;
+
+      const dy = top.centerY - bot.centerY;
+      if (dy < 4 || dy > top.fontSize * 1.9) continue;
+
+      // Must sit directly beneath the same column width
+      const inColumn = bot.x >= top.x - 10 && bot.endX <= top.endX + 10;
+      if (!inColumn) continue;
+
+      if (dy < bestDist) {
+        bestDist = dy;
+        bestIdx = j;
+      }
+    }
+
+    if (bestIdx !== -1) {
+      const bot = chunks[bestIdx];
+      top.str = topText + bot.str.trim();
+      top.hadTrailingSpace = bot.hadTrailingSpace;
+      top.centerY = (top.centerY + bot.centerY) / 2;
+      used.add(bestIdx);
+    }
+  }
+
+  return used.size === 0 ? chunks : chunks.filter((_, idx) => !used.has(idx));
+}
+
+function getLineHorizontalBounds(line: TextLine): { minX: number; maxX: number } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const c of line.chunks) {
+    if (c.isSpaceOnly) continue;
+    if (c.x < minX) minX = c.x;
+    if (c.endX > maxX) maxX = c.endX;
+  }
+  return { minX, maxX };
+}
+
+function isMultiColumnTableAnchor(line: TextLine): boolean {
+  const visible = line.chunks.filter((c) => !c.isSpaceOnly && c.str.trim().length > 0);
+  if (visible.length < 3) return false;
+  const sorted = [...visible].sort((a, b) => a.x - b.x);
+  let wideGaps = 0;
+  for (let i = 1; i < sorted.length; i++) {
+    const refFont = Math.max(Math.min(sorted[i - 1].fontSize, sorted[i].fontSize), 6.5);
+    if (sorted[i].x - sorted[i - 1].endX > refFont * 1.48) {
+      wideGaps++;
+    }
+  }
+  return wideGaps >= 2;
+}
+
+/**
+ * Merges 2-line wrapped cell text (such as a product description wrapping above and below
+ * the vertical center of a table row) back onto its parent table row so each product
+ * stays intact on a single searchable row.
+ */
+function mergeWrappedTableCellLines(rawLines: TextLine[]): TextLine[] {
+  if (rawLines.length < 2) return rawLines;
+
+  const isAnchor = rawLines.map((l) => isMultiColumnTableAnchor(l));
+  const consumed = new Set<number>();
+
+  for (let i = 0; i < rawLines.length; i++) {
+    if (isAnchor[i]) continue;
+    const sub = rawLines[i];
+    const subVisible = sub.chunks.filter((c) => !c.isSpaceOnly && c.str.trim().length > 0);
+    if (subVisible.length === 0) continue;
+
+    // Only consider short wrapped cell lines (single column span, not full-width prose)
+    const { minX: subMinX, maxX: subMaxX } = getLineHorizontalBounds(sub);
+    const subWidth = subMaxX - subMinX;
+    if (subWidth > 320) continue;
+
+    // Must not itself look like a row with separate columns
+    const subSorted = [...subVisible].sort((a, b) => a.x - b.x);
+    let subWideGaps = 0;
+    for (let k = 1; k < subSorted.length; k++) {
+      const refFont = Math.max(Math.min(subSorted[k - 1].fontSize, subSorted[k].fontSize), 6.5);
+      if (subSorted[k].x - subSorted[k - 1].endX > refFont * 1.48) subWideGaps++;
+    }
+    if (subWideGaps >= 1) continue;
+
+    // Find closest vertically adjacent anchor row within wrapped-line distance
+    let bestAnchor = -1;
+    let bestDy = Infinity;
+    for (const candidate of [i - 1, i + 1]) {
+      if (candidate < 0 || candidate >= rawLines.length) continue;
+      if (!isAnchor[candidate]) continue;
+      const anchor = rawLines[candidate];
+      const dy = Math.abs(sub.centerY - anchor.centerY);
+      const maxDy = Math.max(sub.height, anchor.height) * 0.95;
+      if (dy > maxDy) continue;
+
+      // Sub-line must sit horizontally between the anchor's outer bounds (inside a table column)
+      const { minX: aMinX, maxX: aMaxX } = getLineHorizontalBounds(anchor);
+      if (subMinX >= aMinX - 8 && subMaxX <= aMaxX + 8 && dy < bestDy) {
+        bestDy = dy;
+        bestAnchor = candidate;
+      }
+    }
+
+    if (bestAnchor !== -1) {
+      // Tag wrapped continuation lines with vertical ordering via subLineOrder
+      const anchor = rawLines[bestAnchor];
+      const isTopPart = sub.centerY > anchor.centerY;
+      // Offset streamIndex gently while keeping same column X so joinCellChunks reads top-then-bottom
+      const shift = isTopPart ? -50000 : 50000;
+      for (const c of sub.chunks) {
+        c.streamIndex += shift;
+      }
+      anchor.chunks.push(...sub.chunks);
+      consumed.add(i);
+    }
+  }
+
+  return consumed.size === 0 ? rawLines : rawLines.filter((_, idx) => !consumed.has(idx));
+}
+
 function reconstructPageContent(items: unknown[]): { text: string; lines: ExtractedLine[] } {
-  const chunks: RawTextChunk[] = [];
+  const rawChunks: RawTextChunk[] = [];
   let streamIndex = 0;
 
   for (const raw of items) {
@@ -308,10 +519,14 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
       width?: number;
       height?: number;
       hasEOL?: boolean;
+      dir?: string;
     };
 
-    const rawStr = item.str ?? '';
+    let rawStr = item.str ?? '';
     if (!rawStr) continue;
+    if (item.dir === 'rtl' && rawStr.includes(')') && rawStr.includes('(')) {
+      rawStr = fixMirroredRtlParens(rawStr);
+    }
 
     const transform = item.transform ?? [1, 0, 0, 1, 0, 0];
     const x = transform[4] ?? 0;
@@ -330,7 +545,7 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
       : Math.max(fontSize * 0.48 * rawStr.length, 2);
     const width = item.width && item.width > 0 ? item.width : fallbackWidth;
 
-    chunks.push({
+    rawChunks.push({
       str: rawStr,
       isSpaceOnly,
       hadLeadingSpace: /^\s/.test(rawStr),
@@ -347,20 +562,21 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
     });
   }
 
-  if (chunks.length === 0) return { text: '', lines: [] };
+  if (rawChunks.length === 0) return { text: '', lines: [] };
 
+  const chunks = stitchWrappedPriceChunks(rawChunks);
   const sortedByY = [...chunks].sort((a, b) => b.centerY - a.centerY);
-  const rawLines: TextLine[] = [];
+  const groupedLines: TextLine[] = [];
 
   for (const chunk of sortedByY) {
     const tolerance = Math.max(chunk.fontSize * 0.45, 3.2);
-    const targetLine = rawLines.find((line) => Math.abs(line.centerY - chunk.centerY) <= tolerance);
+    const targetLine = groupedLines.find((line) => Math.abs(line.centerY - chunk.centerY) <= tolerance);
 
     if (targetLine) {
       targetLine.chunks.push(chunk);
       targetLine.height = Math.max(targetLine.height, chunk.fontSize);
     } else {
-      rawLines.push({
+      groupedLines.push({
         centerY: chunk.centerY,
         height: chunk.fontSize,
         chunks: [chunk],
@@ -368,7 +584,8 @@ function reconstructPageContent(items: unknown[]): { text: string; lines: Extrac
     }
   }
 
-  rawLines.sort((a, b) => b.centerY - a.centerY);
+  groupedLines.sort((a, b) => b.centerY - a.centerY);
+  const rawLines = mergeWrappedTableCellLines(groupedLines);
 
   const gaps: number[] = [];
   for (let i = 1; i < rawLines.length; i++) {
@@ -466,8 +683,11 @@ export async function extractPdfDocument(
     throw new Error('فایل انتخاب‌شده خالی است.');
   }
 
+  // Repair corrupted Identity-H /ToUnicode CMaps from embedded TrueType fonts (e.g. FastReport.NET)
+  const { data: preparedBytes } = await repairBrokenPdfToUnicode(buffer);
+
   const runAttempt = async (disableFontFace: boolean): Promise<ExtractedDocument> => {
-    const data = new Uint8Array(buffer.slice(0));
+    const data = new Uint8Array(preparedBytes.slice(0));
     const loadingTask = pdfjsLib.getDocument({
       data,
       password: options?.password,
